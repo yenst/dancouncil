@@ -1,0 +1,29 @@
+## Interface: 16001
+## Title: |cfff0b946Dancouncil|r
+## Notes: Minimal guild loot council for WoW Forever with Marketplace-style guild sync.
+## Author: yenst
+## Version: @project-version@
+## X-License: MIT
+## X-Curse-Project-ID: 1867506
+## X-Website: https://github.com/yenst/dancouncil
+## IconTexture: Interface\AddOns\Dancouncil\Media\icon
+## SavedVariables: DancouncilDB
+## OptionalDeps: EllesmereUI, EllesmereUIBlizzardSkin, LibDataBroker-1.1, LibDBIcon-1.0
+
+embeds.xml
+
+Init.lua
+Store.lua
+AutoPass.lua
+Session.lua
+Sync.lua
+Debug.lua
+MasterLoot.lua
+Theme.lua
+Widgets.lua
+PromptWindow.lua
+CouncilWindow.lua
+HistoryWindow.lua
+Settings.lua
+Minimap.lua
+Core.lua

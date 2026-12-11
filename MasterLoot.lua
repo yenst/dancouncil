@@ -1,0 +1,884 @@
+local _, ns = ...
+
+-- Corpse-direct Master Loot pipeline, guild permissions bridge, equipped gear
+-- inspection, session orchestration, and optional Raid chat announcements.
+local MasterLoot = {}
+ns.MasterLoot = MasterLoot
+
+MasterLoot.lootOpen = false
+MasterLoot.lastBoss = ""
+MasterLoot.rosterRankIndex = nil
+local rosterClasses = {}
+local pendingDE = {} -- [lootSlot] = active DE transfer awaiting LOOT_SLOT_CLEARED / fallback retry
+local deToken = 0
+
+local function noteClass(name, classToken)
+    local clean = ns.ShortName(name)
+    if clean == "" or type(classToken) ~= "string" or classToken == "" then
+        return
+    end
+    local key = clean:lower()
+    local cls = classToken:upper()
+    rosterClasses[key] = cls
+    if ns.db and ns.db.classCache then
+        ns.db.classCache[key] = cls
+    end
+end
+
+function MasterLoot.ClassForName(name)
+    local key = ns.ShortName(name):lower()
+    if key == "" then
+        return nil
+    end
+    if rosterClasses[key] then
+        return rosterClasses[key]
+    end
+    if ns.Debug and ns.Debug.IsActive() then
+        for _, m in ipairs(ns.Debug.BuildMockRoster()) do
+            if m.name:lower() == key then
+                return m.class
+            end
+        end
+    end
+    if ns.db and ns.db.classCache and ns.db.classCache[key] then
+        return ns.db.classCache[key]
+    end
+    return nil
+end
+
+-- Skipped when scanning a corpse for council drops.
+local SKIP_ITEM_TYPES = {
+    [0] = true,  -- Consumable
+    [7] = true,  -- Tradeskill
+    [12] = true, -- Quest
+}
+
+local function readItemInfo(item)
+    local fn = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+    if not fn then
+        return nil
+    end
+    local name, link, quality, ilvl, _, _, _, _, equipLoc, texture, _, typeID, subTypeID = fn(item)
+    if not name then
+        return nil
+    end
+    return {
+        itemID = ns.ItemIDFromLink(link) or ns.ItemIDFromLink(item) or 0,
+        name = name,
+        link = link,
+        quality = quality or 1,
+        ilvl = ilvl or 0,
+        equipLoc = equipLoc or "",
+        texture = texture,
+        typeID = typeID,
+        subTypeID = subTypeID,
+    }
+end
+
+-- Permissions & guild roster bridge -----------------------------------------
+
+function MasterLoot.GetLootMethod()
+    if C_PartyInfo and C_PartyInfo.GetLootMethod then
+        return C_PartyInfo.GetLootMethod()
+    end
+    if GetLootMethod then
+        return GetLootMethod()
+    end
+    return nil
+end
+
+function MasterLoot.IsMasterLooter()
+    if ns.Debug and ns.Debug.IsActive() then
+        return ns.Debug.Role() == "ml"
+    end
+    local method, partyID, raidID = MasterLoot.GetLootMethod()
+    local isML = (method == "master")
+        or (Enum and Enum.LootMethod and method == Enum.LootMethod.Masterlooter)
+    if not isML then
+        return false
+    end
+    if partyID == 0 then
+        return true
+    end
+    if raidID and UnitIsUnit then
+        return UnitIsUnit("raid" .. raidID, "player")
+    end
+    return false
+end
+
+-- Scans the guild roster to learn every guildmate's Forever "First Last" name
+-- by GUID (since UnitName returns only the first name) and our own rank index.
+function MasterLoot.ScanGuildRoster()
+    if not (IsInGuild and IsInGuild() and GetNumGuildMembers and GetGuildRosterInfo) then
+        MasterLoot.rosterRankIndex = nil
+        return
+    end
+    local myGuid = UnitGUID and UnitGUID("player")
+    local total = GetNumGuildMembers() or 0
+    for i = 1, total do
+        local name, _, rankIndex, _, _, _, _, _, _, _, classFile, _, _, _, _, _, guid = GetGuildRosterInfo(i)
+        if name then
+            noteClass(name, classFile)
+        end
+        if name and guid and guid ~= "" then
+            ns.RegisterUnitGUID(guid, name)
+            if myGuid and guid == myGuid then
+                ns.Sync.LearnSelf(name)
+                if type(rankIndex) == "number" then
+                    MasterLoot.rosterRankIndex = rankIndex
+                end
+            end
+        end
+    end
+end
+
+function MasterLoot.RequestGuildRoster()
+    if not (IsInGuild and IsInGuild()) then
+        return
+    end
+    if C_GuildInfo and C_GuildInfo.GuildRoster then
+        pcall(C_GuildInfo.GuildRoster)
+    elseif GuildRoster then
+        pcall(GuildRoster)
+    end
+    MasterLoot.ScanGuildRoster()
+end
+
+function MasterLoot.GetPlayerGuildRank()
+    if IsInGuild and IsInGuild() then
+        if GetGuildInfo then
+            local _, _, rankIndex = GetGuildInfo("player")
+            if type(rankIndex) == "number" then
+                return rankIndex
+            end
+        end
+        if type(MasterLoot.rosterRankIndex) == "number" then
+            return MasterLoot.rosterRankIndex
+        end
+    end
+    if ns.Debug and ns.Debug.IsActive() then
+        local role = ns.Debug.Role()
+        if role == "ml" or role == "council" then
+            return 1
+        end
+        return 2
+    end
+    return nil
+end
+
+function MasterLoot.IsPlayerOfficer()
+    if C_GuildInfo and C_GuildInfo.CanEditOfficerNote and C_GuildInfo.CanEditOfficerNote() then
+        return true
+    end
+    if CanEditOfficerNote and CanEditOfficerNote() then
+        return true
+    end
+    if CanGuildPromote and CanGuildPromote() then
+        return true
+    end
+    if IsGuildLeader and IsGuildLeader() then
+        return true
+    end
+    return false
+end
+
+function MasterLoot.IsPlayerCouncil()
+    if ns.Debug and ns.Debug.IsActive() then
+        local role = ns.Debug.Role()
+        return role == "ml" or role == "council"
+    end
+    if not (IsInGuild and IsInGuild()) then
+        return true
+    end
+    local setup = ns.Store.Setup()
+    local ml = ns.Session.active and ns.Session.active.ml or (MasterLoot.IsMasterLooter() and ns.Sync.SelfName() or nil)
+    return ns.Store.IsCouncilMember(setup, ns.Sync.SelfName(), MasterLoot.GetPlayerGuildRank(), ml)
+end
+
+function MasterLoot.CanPlayerEditSetup()
+    if ns.Debug and ns.Debug.IsActive() then
+        return ns.Debug.Role() == "ml"
+    end
+    -- When unguilded, allow configuring the local setup freely.
+    if not (IsInGuild and IsInGuild()) then
+        return true
+    end
+    return ns.Store.CanEditSetup(MasterLoot.GetPlayerGuildRank())
+end
+
+function MasterLoot.GuildRanks()
+    local out = { { value = -1, label = "Named members only" } }
+    local count = GuildControlGetNumRanks and GuildControlGetNumRanks() or 0
+    if count > 0 and GuildControlGetRankName then
+        for i = 1, count do
+            local name = GuildControlGetRankName(i) or ("Rank " .. i)
+            local idx = i - 1
+            local label = (idx == 0) and name or (name .. " & above")
+            out[#out + 1] = { value = idx, label = label }
+        end
+        return out
+    end
+    for idx = 0, 3 do
+        local name = ns.Debug and ns.Debug.MOCK_RANKS[idx] or ("Rank " .. idx)
+        out[#out + 1] = { value = idx, label = (idx == 0) and name or (name .. " & above") }
+    end
+    return out
+end
+
+-- Returns { { name, class, online }, ... } from guild roster, active group,
+-- and Debug Mode mock raid, sorted online-first then alphabetically.
+function MasterLoot.SuggestCandidates()
+    local byKey, out = {}, {}
+    local function upsert(raw, classToken, online)
+        local n = ns.ShortName(raw)
+        if n == "" then
+            return
+        end
+        local key = n:lower()
+        local existing = byKey[key]
+        if existing then
+            if online then existing.online = true end
+            if classToken and classToken ~= "" then existing.class = classToken end
+            return
+        end
+        local entry = { name = n, class = classToken or "PRIEST", online = online == true }
+        if classToken and classToken ~= "" then
+            noteClass(n, classToken)
+        end
+        byKey[key] = entry
+        out[#out + 1] = entry
+    end
+
+    local total = GetNumGuildMembers and GetNumGuildMembers() or 0
+    for i = 1, total do
+        local name, _, _, _, _, _, _, _, isOnline, _, classFile = GetGuildRosterInfo(i)
+        if name then
+            upsert(name, classFile, isOnline)
+        end
+    end
+    local n = GetNumGroupMembers and GetNumGroupMembers() or 0
+    local inRaid = IsInRaid and IsInRaid()
+    for i = 1, n do
+        local unit = inRaid and ("raid" .. i) or (i == n and "player" or ("party" .. i))
+        local name = ns.UnitFullName(unit)
+        local _, cls = UnitClass and UnitClass(unit) or nil, nil
+        if name ~= "" then
+            upsert(name, cls, true)
+        end
+    end
+    if ns.Debug and ns.Debug.IsActive() then
+        for _, m in ipairs(ns.Debug.BuildMockRoster()) do
+            upsert(m.name, m.class, true)
+        end
+    end
+
+    table.sort(out, function(a, b)
+        if a.online ~= b.online then
+            return a.online
+        end
+        return a.name:lower() < b.name:lower()
+    end)
+    return out
+end
+
+function MasterLoot.SuggestCandidateNames()
+    local out = {}
+    for _, c in ipairs(MasterLoot.SuggestCandidates()) do
+        out[#out + 1] = c.name
+    end
+    return out
+end
+
+-- Roster & equipped gear ----------------------------------------------------
+
+function MasterLoot.ReadGroupRoster()
+    if ns.Debug and ns.Debug.IsActive() then
+        return ns.Debug.BuildMockRoster()
+    end
+    local list = {}
+    local n = GetNumGroupMembers and GetNumGroupMembers() or 0
+    if n == 0 then
+        local _, cls = UnitClass and UnitClass("player") or nil, "WARRIOR"
+        return { { name = ns.Sync.SelfName(), class = cls or "WARRIOR", hasAddon = true } }
+    end
+    local inRaid = IsInRaid and IsInRaid()
+    local me = ns.Sync.SelfName()
+    for i = 1, n do
+        local unit = inRaid and ("raid" .. i) or (i == n and "player" or ("party" .. i))
+        local name = ns.UnitFullName(unit)
+        if name ~= "" then
+            local _, cls = UnitClass and UnitClass(unit) or nil, "PRIEST"
+            list[#list + 1] = {
+                name = name,
+                class = cls or "PRIEST",
+                hasAddon = (name == me),
+            }
+        end
+    end
+    return list
+end
+
+function MasterLoot.ReadEquippedGear(equipLoc)
+    local slots = ns.AutoPass.EQUIP_SLOTS[equipLoc or ""] or {}
+    local g1, g1i, g2, g2i = nil, 0, nil, 0
+    if GetInventoryItemLink then
+        if slots[1] then
+            g1 = GetInventoryItemLink("player", slots[1])
+            local info = g1 and readItemInfo(g1)
+            g1i = info and info.ilvl or 0
+        end
+        if slots[2] then
+            g2 = GetInventoryItemLink("player", slots[2])
+            local info = g2 and readItemInfo(g2)
+            g2i = info and info.ilvl or 0
+        end
+    end
+    return g1, g1i, g2, g2i
+end
+
+-- Corpse loot scanning & slot re-binding ------------------------------------
+
+local function currentBossName()
+    if UnitExists and UnitExists("target") and UnitIsDead and UnitIsDead("target") then
+        local name = UnitName and UnitName("target")
+        if name and name ~= "" then
+            return name
+        end
+    end
+    if MasterLoot.lastBoss ~= "" then
+        return MasterLoot.lastBoss
+    end
+    return "Boss Loot"
+end
+
+-- Re-binds lootSlot indices to an active session when ML re-opens the corpse.
+-- Returns true if every eligible drop is already part of the active session.
+local function rebindActiveSessionSlots(corpseItems)
+    local s = ns.Session.active
+    if not s then
+        return false
+    end
+    local usedSlots = {}
+    local matchedAny = false
+    for _, sItem in ipairs(s.items) do
+        if not sItem.awardedTo then
+            for _, cItem in ipairs(corpseItems) do
+                if not usedSlots[cItem.lootSlot] and cItem.itemID == sItem.itemID then
+                    sItem.lootSlot = cItem.lootSlot
+                    usedSlots[cItem.lootSlot] = true
+                    matchedAny = true
+                    break
+                end
+            end
+        end
+    end
+    return matchedAny
+end
+
+-- Direct GiveMasterLoot candidate lookup (exact Forever First Last match first,
+-- then unique first-name fallback).
+local function findMLCandidateIndex(slot, playerName)
+    if not (GetMasterLootCandidate and slot) then
+        return nil
+    end
+    local target = ns.ShortName(playerName):lower()
+    local firstOnly = target:match("^(%S+)") or target
+    local fallbackIdx, fallbackMatches = nil, 0
+    for ci = 1, 40 do
+        local cand = GetMasterLootCandidate(slot, ci)
+        if cand then
+            local clean = ns.ShortName(cand):lower()
+            if clean == target then
+                return ci
+            end
+            if (clean:match("^(%S+)") or clean) == firstOnly then
+                fallbackIdx = ci
+                fallbackMatches = fallbackMatches + 1
+            end
+        end
+    end
+    if fallbackMatches == 1 then
+        return fallbackIdx
+    end
+    return nil
+end
+
+-- Checks if a group member matching playerName is explicitly disconnected.
+local function isPlayerOfflineInGroup(playerName)
+    if not (UnitIsConnected and GetNumGroupMembers) then
+        return false
+    end
+    local n = GetNumGroupMembers() or 0
+    if n == 0 then
+        return false
+    end
+    local target = ns.ShortName(playerName):lower()
+    local firstOnly = target:match("^(%S+)") or target
+    local inRaid = IsInRaid and IsInRaid()
+    for i = 1, n do
+        local unit = inRaid and ("raid" .. i) or (i == n and "player" or ("party" .. i))
+        local uName = ns.UnitFullName(unit):lower()
+        if uName == target or (uName:match("^(%S+)") or uName) == firstOnly then
+            return UnitIsConnected(unit) == false
+        end
+    end
+    return false
+end
+
+-- Picks the first eligible, online DE raider in priority order not in triedSet.
+function MasterLoot.PickNextDETarget(slot, triedSet)
+    local list = ns.Store.DERaiders(ns.Store.Setup())
+    for _, name in ipairs(list) do
+        local key = ns.ShortName(name):lower()
+        if key ~= "" and not (triedSet and triedSet[key]) and not isPlayerOfflineInGroup(name) then
+            local ci = findMLCandidateIndex(slot, name)
+            if ci then
+                return ns.ShortName(name), ci
+            end
+        end
+    end
+    return nil, nil
+end
+
+local function recordDEHistory(info, bossName, target, noteText, isMock)
+    local when = ns.Now()
+    local g = ns.Store.Guild()
+    if g then
+        local entry = {
+            id = ns.Store.MakeEntryID(when, info.itemID, target),
+            time = when,
+            itemID = info.itemID,
+            itemLink = info.link,
+            itemName = info.name,
+            itemQuality = info.quality or 4,
+            winner = target,
+            winnerClass = MasterLoot.ClassForName(target) or "PRIEST",
+            response = "Disenchant",
+            responseColor = "a87ffb",
+            boss = bossName,
+            note = noteText or "",
+            ml = ns.Sync.SelfName(),
+            mock = isMock == true or nil,
+        }
+        if ns.Store.AddHistoryEntry(g, entry) and not isMock then
+            ns.Sync.BroadcastHistoryEntry(g.history[entry.id])
+        end
+    end
+    return when
+end
+
+local function announceAwardText(itemLink, winner, reason)
+    local setup = ns.Store.Setup()
+    if setup.announceAwards == false then
+        return
+    end
+    local text = string.format("[Dancouncil] Awarded %s to %s (%s)", itemLink, winner, reason)
+    if ns.Debug and ns.Debug.IsActive() then
+        ns.Print("|cff9ad1ff[Raid Preview]|r " .. text)
+        return
+    end
+    if SendChatMessage then
+        if IsInRaid and IsInRaid() then
+            SendChatMessage(text, "RAID")
+        elseif IsInGroup and IsInGroup() then
+            SendChatMessage(text, "PARTY")
+        end
+    end
+end
+
+local function finalizePendingDE(slot)
+    local p = pendingDE[slot]
+    if not p then
+        return
+    end
+    pendingDE[slot] = nil
+    local target = p.current
+    local when = recordDEHistory(p.item, p.bossName, target, p.mode == "auto" and "Auto-DE" or "", false)
+    if p.mode == "manual" and p.sessionIdx and ns.Session.active then
+        ns.Session.MarkAwarded(p.sessionIdx, target, "Disenchant", when)
+        ns.Sync.BroadcastAward(ns.Session.active.id, p.sessionIdx, target, "Disenchant", when)
+        announceAwardText(p.item.link or p.item.name, target, "Disenchant")
+    else
+        ns.Print("Auto-DE: sent " .. (p.item.link or p.item.name) .. " to " .. target .. ".")
+    end
+    ns.Refresh()
+end
+
+local attemptDETransfer
+
+local function retryNextDE(slot, reason)
+    local p = pendingDE[slot]
+    if not p then
+        return
+    end
+    local prev = p.current
+    local nextTarget, nextCi = MasterLoot.PickNextDETarget(slot, p.tried)
+    if nextTarget and nextCi then
+        ns.Print(string.format("DE failed for %s (%s) — trying next in queue: %s.", prev, reason or "unavailable", nextTarget))
+        attemptDETransfer(slot, p, nextTarget, nextCi)
+    else
+        pendingDE[slot] = nil
+        ns.Print("DE queue exhausted for " .. (p.item.link or p.item.name) .. " (" .. (reason or "unavailable") .. ") — loot manually.")
+        ns.Refresh()
+    end
+end
+
+attemptDETransfer = function(slot, p, target, ci)
+    deToken = deToken + 1
+    local myToken = deToken
+    p.current = target
+    p.tried[target:lower()] = true
+    p.token = myToken
+    pendingDE[slot] = p
+
+    GiveMasterLoot(slot, ci)
+
+    -- Verify after a brief tick in case the transfer failed without UI_ERROR_MESSAGE
+    -- or succeeded without LOOT_SLOT_CLEARED.
+    if C_Timer and C_Timer.After then
+        C_Timer.After(0.5, function()
+            local cur = pendingDE[slot]
+            if not cur or cur.token ~= myToken then
+                return
+            end
+            local stillLink = MasterLoot.lootOpen and GetLootSlotLink and GetLootSlotLink(slot)
+            local stillID = stillLink and ns.ItemIDFromLink(stillLink)
+            if stillID and stillID == cur.item.itemID then
+                retryNextDE(slot, "bags full or out of range")
+            else
+                finalizePendingDE(slot)
+            end
+        end)
+    end
+end
+
+function MasterLoot.OnLootSlotCleared(slot)
+    if slot and pendingDE[slot] then
+        finalizePendingDE(slot)
+    end
+end
+
+function MasterLoot.OnUIErrorMessage(msg)
+    if not next(pendingDE) then
+        return
+    end
+    local text = tostring(msg or "")
+    for slot in pairs(pendingDE) do
+        retryNextDE(slot, text ~= "" and text or "failed")
+        return
+    end
+end
+
+-- Auto-sends drops at or below the configured DE quality threshold through the
+-- DE priority queue on corpse open.
+local function tryAutoDE(info, bossName)
+    local setup = ns.Store.Setup()
+    local maxQual = tonumber(setup.autoDeQuality) or 0
+    if maxQual <= 0 or info.quality > maxQual then
+        return false
+    end
+    if not GiveMasterLoot then
+        return false
+    end
+    local target, ci = MasterLoot.PickNextDETarget(info.lootSlot, nil)
+    if not (target and ci) then
+        return false
+    end
+    local p = {
+        item = info,
+        bossName = bossName,
+        mode = "auto",
+        tried = {},
+    }
+    attemptDETransfer(info.lootSlot, p, target, ci)
+    return true
+end
+
+function MasterLoot.OnLootReady()
+    MasterLoot.lootOpen = true
+    if not MasterLoot.IsMasterLooter() then
+        return
+    end
+    local num = GetNumLootItems and GetNumLootItems() or 0
+    local threshold = GetLootThreshold and GetLootThreshold() or 3
+    local bossName = currentBossName()
+    local drops = {}
+    local autoSent = false
+    for slot = 1, num do
+        local slotType = GetLootSlotType and GetLootSlotType(slot)
+        local isItem = (slotType == nil) or (slotType == (LOOT_SLOT_ITEM or 1))
+        if isItem then
+            local link = GetLootSlotLink and GetLootSlotLink(slot)
+            local info = link and readItemInfo(link)
+            if info and info.quality >= threshold and not SKIP_ITEM_TYPES[info.typeID] then
+                info.lootSlot = slot
+                if tryAutoDE(info, bossName) then
+                    autoSent = true
+                else
+                    drops[#drops + 1] = info
+                end
+            end
+        end
+    end
+    if autoSent then
+        ns.Refresh()
+    end
+    if #drops == 0 then
+        return
+    end
+    if rebindActiveSessionSlots(drops) then
+        ns.Refresh()
+        return
+    end
+    if ns.PromptWindow then
+        ns.PromptWindow.ShowMLPrompt(bossName, drops, false)
+    end
+end
+
+function MasterLoot.OnLootClosed()
+    MasterLoot.lootOpen = false
+    pendingDE = {}
+end
+
+function MasterLoot.OnEncounterEnd(encounterName)
+    if type(encounterName) == "string" and encounterName ~= "" then
+        MasterLoot.lastBoss = encounterName
+    end
+end
+
+-- Session lifecycle ---------------------------------------------------------
+
+local function processLocalRaiderItems()
+    local s = ns.Session.active
+    if not s then
+        return
+    end
+    local me = ns.Sync.SelfName()
+    local _, myClass = UnitClass and UnitClass("player") or nil, "WARRIOR"
+    local autoPassEnabled = (ns.db and ns.db.settings and ns.db.settings.autoPass == true)
+
+    for _, item in ipairs(s.items) do
+        if not item.awardedTo and not item.responses[me] then
+            if ns.AutoPass.ShouldPass(item, myClass, autoPassEnabled) then
+                MasterLoot.SubmitResponse(item.idx, ns.Store.PASS_ID, "", true)
+            end
+        end
+    end
+
+    local pending = ns.Session.PendingItemsForPlayer(me)
+    if #pending > 0 and ns.PromptWindow then
+        ns.PromptWindow.ShowRaiderPopup()
+    end
+end
+
+function MasterLoot.StartSession(boss, items, isMock)
+    if not items or #items == 0 then
+        return nil
+    end
+    local setup = ns.Store.Setup()
+    local session = ns.Session.Start({
+        ml = ns.Sync.SelfName(),
+        boss = boss or currentBossName(),
+        blindVoting = setup.blindVoting == true,
+        timeout = tonumber(setup.timeout) or 0,
+        responses = setup.responses,
+        items = items,
+        roster = MasterLoot.ReadGroupRoster(),
+        isMock = isMock == true,
+    })
+    ns.Sync.BroadcastSessionStart(session)
+    processLocalRaiderItems()
+    if ns.CouncilWindow and MasterLoot.IsPlayerCouncil() then
+        ns.CouncilWindow.Show()
+    end
+    if isMock and ns.Debug then
+        ns.Debug.SimulateResponsesAndVotes(session.id)
+    end
+    ns.Refresh()
+    return session
+end
+
+function MasterLoot.OnRemoteSessionStart(st)
+    st.roster = st.roster or MasterLoot.ReadGroupRoster()
+    ns.Session.Start(st)
+    local _, myClass = UnitClass and UnitClass("player") or nil, "WARRIOR"
+    ns.Sync.BroadcastPresence(st.id, myClass)
+    processLocalRaiderItems()
+    if ns.CouncilWindow and MasterLoot.IsPlayerCouncil() then
+        ns.CouncilWindow.Show()
+    end
+    ns.Refresh()
+end
+
+-- Manual /dc add <itemLink|itemID>
+function MasterLoot.AddManualItem(arg)
+    if not MasterLoot.IsMasterLooter() then
+        ns.Print("You must be the Master Looter (or enable Debug Mode) to stage an item.")
+        return false
+    end
+    local id = ns.ItemIDFromLink(arg)
+    local info = readItemInfo(arg) or (id and readItemInfo(id))
+    if not info then
+        if id then
+            info = {
+                itemID = id,
+                name = ns.ItemNameFromLink(arg),
+                link = (type(arg) == "string" and arg:find("|Hitem:")) and arg or ("item:" .. id),
+                quality = 4,
+                ilvl = 0,
+                equipLoc = "",
+            }
+        else
+            ns.Print("Usage: /dc add <itemLink or itemID>")
+            return false
+        end
+    end
+    local isMock = ns.Debug and ns.Debug.IsActive()
+    if ns.PromptWindow then
+        ns.PromptWindow.ShowMLPrompt(currentBossName(), { info }, isMock)
+    else
+        MasterLoot.StartSession(currentBossName(), { info }, isMock)
+    end
+    return true
+end
+
+function MasterLoot.SubmitResponse(idx, responseId, note, autoPassed)
+    local s = ns.Session.active
+    local item = s and s.items[idx]
+    if not item then
+        return false
+    end
+    local me = ns.Sync.SelfName()
+    local _, myClass = UnitClass and UnitClass("player") or nil, "WARRIOR"
+    local g1, g1i, g2, g2i = MasterLoot.ReadEquippedGear(item.equipLoc)
+    local payload = {
+        responseId = responseId,
+        note = note or "",
+        autoPassed = autoPassed == true,
+        gear1 = g1,
+        gear1Ilvl = g1i,
+        gear2 = g2,
+        gear2Ilvl = g2i,
+        class = myClass,
+    }
+    ns.Session.RecordResponse(idx, me, payload)
+    ns.Sync.BroadcastResponse(s.id, idx, payload)
+    ns.Refresh()
+    return true
+end
+
+function MasterLoot.ToggleVote(idx, candidate)
+    local s = ns.Session.active
+    if not s or not MasterLoot.IsPlayerCouncil() then
+        return nil
+    end
+    local chosen = ns.Session.ToggleVote(idx, ns.Sync.SelfName(), candidate)
+    ns.Sync.BroadcastVote(s.id, idx, chosen or "")
+    ns.Refresh()
+    return chosen
+end
+
+-- Direct GiveMasterLoot + History write + optional Raid announcement --------
+
+function MasterLoot.AwardItem(idx, winner, reasonOverride)
+    local s = ns.Session.active
+    local item = s and s.items[idx]
+    if not item or item.awardedTo or not MasterLoot.IsMasterLooter() then
+        return false
+    end
+
+    local setup = ns.Store.Setup()
+    local isDE = (reasonOverride == "Disenchant")
+    local isBank = (reasonOverride == "Bank")
+    local deList = ns.Store.DERaiders(setup)
+
+    -- Live corpse DE with a configured DE queue: run through the fallback queue
+    -- so bags-full / offline / out-of-range automatically retries the next DE raider.
+    if isDE and #deList > 0 and not s.isMock and MasterLoot.lootOpen and item.lootSlot and GiveMasterLoot then
+        local target, ci = MasterLoot.PickNextDETarget(item.lootSlot, nil)
+        if target and ci then
+            local p = {
+                item = item,
+                bossName = s.boss,
+                sessionIdx = idx,
+                mode = "manual",
+                tried = {},
+            }
+            attemptDETransfer(item.lootSlot, p, target, ci)
+            return true
+        end
+    end
+
+    local cleanWinner = ns.ShortName(winner or "")
+    if isDE and #deList > 0 then
+        cleanWinner = deList[1]
+    end
+    if cleanWinner == "" then
+        return false
+    end
+
+    local resp = item.responses[cleanWinner]
+    local reasonLabel = reasonOverride or (resp and resp.label) or "Awarded"
+    local reasonDef = ns.Store.FindResponse(s.responses, reasonOverride) or (resp and { color = resp.color })
+    local reasonColor = reasonDef and reasonDef.color or "f0b946"
+
+    local handedOut = false
+    if not s.isMock and MasterLoot.lootOpen and item.lootSlot and GiveMasterLoot then
+        local lootTarget = (isDE or isBank) and ns.Sync.SelfName() or cleanWinner
+        local ci = findMLCandidateIndex(item.lootSlot, lootTarget)
+        if ci then
+            GiveMasterLoot(item.lootSlot, ci)
+            handedOut = true
+        end
+    end
+
+    local when = ns.Now()
+    ns.Session.MarkAwarded(idx, cleanWinner, reasonLabel, when)
+    ns.Sync.BroadcastAward(s.id, idx, cleanWinner, reasonLabel, when)
+
+    local rosterEntry = s.roster[cleanWinner]
+    local g = ns.Store.Guild()
+    if g then
+        local entry = {
+            id = ns.Store.MakeEntryID(when, item.itemID, cleanWinner),
+            time = when,
+            itemID = item.itemID,
+            itemLink = item.link,
+            itemName = item.name,
+            itemQuality = item.quality or 4,
+            winner = cleanWinner,
+            winnerClass = (rosterEntry and rosterEntry.class) or MasterLoot.ClassForName(cleanWinner) or "PRIEST",
+            response = reasonLabel,
+            responseColor = reasonColor,
+            boss = s.boss,
+            note = resp and resp.note or "",
+            ml = s.ml,
+            mock = s.isMock,
+        }
+        if ns.Store.AddHistoryEntry(g, entry) and not s.isMock then
+            ns.Sync.BroadcastHistoryEntry(g.history[entry.id])
+        end
+    end
+
+    announceAwardText(item.link or item.name, cleanWinner, reasonLabel)
+    if not handedOut and not s.isMock then
+        ns.Print("Recorded award for " .. (item.link or item.name) .. " -> " .. cleanWinner .. " (corpse closed — loot/trade manually).")
+    end
+
+    ns.Refresh()
+    return true
+end
+
+function MasterLoot.EndSession()
+    local s = ns.Session.active
+    if not s then
+        return
+    end
+    local sid = s.id
+    ns.Session.End()
+    ns.Sync.BroadcastSessionEnd(sid)
+    if ns.PromptWindow then
+        ns.PromptWindow.HideAll()
+    end
+    ns.Refresh()
+end

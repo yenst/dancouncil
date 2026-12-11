@@ -1,0 +1,32 @@
+# Dancouncil
+
+Minimal guild Loot Council addon for **World of Warcraft: Forever** (`Interface: 16001`), built with the flat dark EllesmereUI-adaptive style of `Marketplace` & `BestedXP` and Marketplace's `GUILD` gossip sync protocol.
+
+## What It Does
+
+- **Corpse-Direct Master Loot:** Opening a boss corpse shows a tiny 1-click **Start Council** prompt for eligible drops (automatically skipping quest items, consumables, and tradeskill mats). Re-opening the corpse silently re-binds loot slots without re-prompting.
+- **Minimal Raider Popup:** Compact cards with your guild's custom response buttons + `Pass`, an optional 1-line note, automatic equipped-gear attachment, and silent auto-pass for class-unusable armor/weapons.
+- **Council Window (`/dc`):** Dedicated voting screen with Marketplace-style loot item icon tabs on the left edge and bare-bones candidate rows (Player, Response, Equipped gear icons, Note, 1-click Vote with optional Blind Voting, and direct `GiveMasterLoot` Award / DE / Bank).
+- **Standalone Loot History (`/dc history`):** Separate window you can open anytime (or left-click the minimap icon) with infinite guild-synced history, search, **Copy CSV**, and guild-synced deletion via tombstones.
+- **Native WoW Settings (`Options -> AddOns -> Dancouncil`):** Build your council (guild rank threshold + extra named players), customize response options (label, color, order), toggle Blind Voting / Raid announcements / Auto-pass / Minimap button, and run **Debug Mode**.
+- **Marketplace-Style Guild Sync:** Both Guild Setup and History + Tombstones automatically converge over `GUILD` hidden addon messages (16-bucket digest + jittered single responder), so offline guildmates catch up automatically on login.
+- **Built-in Debug Mode:** Test everything solo outside a raid — switch between `ML + Council`, `Council Only`, and `Raider Only`, simulate boss corpses with staggered mock responses & votes, seed history, and test guild sync loopback without touching real guild history.
+
+## Slash Commands
+
+- `/dc` (or `/dancouncil`) — toggle Council & History window
+- `/dc settings` — open Blizzard Settings -> AddOns -> Dancouncil
+- `/dc history` — open History tab
+- `/dc add <itemLink|itemID>` — stage an item manually
+- `/dc sync` — trigger guild sync
+- `/dc test` — simulate a boss loot drop (enables Debug Mode)
+- `/dc debug [on|off|ml|council|raider|loot|seed|sync|reset|log]` — control Debug Mode
+
+## Development & Packaging
+
+```bash
+lua5.1 tests/run.lua       # Pure Lua 5.1 core & sync unit tests
+lua5.1 tests/smoke.lua     # Mocked WoW Forever end-to-end smoke tests
+tools/install.sh           # Symlink into WoW Forever AddOns folder
+tools/package.sh           # Run tests and build dist/Dancouncil-<version>.zip
+```
