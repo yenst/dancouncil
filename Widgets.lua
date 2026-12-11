@@ -438,9 +438,14 @@ function W.IconButton(parent, size, onClick, opts)
 
     -- Create icon before S.Button so keepKeys protects it from Restrip.
     btn.icon = btn:CreateTexture(nil, "ARTWORK")
-    btn.icon:SetPoint("TOPLEFT", 3, -3)
-    btn.icon:SetPoint("BOTTOMRIGHT", -3, 3)
-    btn.icon:SetTexCoord(ICON_CROP, 1 - ICON_CROP, ICON_CROP, 1 - ICON_CROP)
+    local pad = (opts and opts.pad) or 3
+    btn.icon:SetPoint("TOPLEFT", pad, -pad)
+    btn.icon:SetPoint("BOTTOMRIGHT", -pad, pad)
+    if opts and opts.noCrop then
+        btn.icon:SetTexCoord(0, 1, 0, 1)
+    else
+        btn.icon:SetTexCoord(ICON_CROP, 1 - ICON_CROP, ICON_CROP, 1 - ICON_CROP)
+    end
 
     local S = Theme.skin
     if S and S.Button then

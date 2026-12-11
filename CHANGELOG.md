@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.1 - 2026-12-11
+- Added 1-click **Tiebreaker Roll** (`1-100`, guaranteed unique rolls synced across Council) and **Raid Poll** (30s live mini bar graph popup for the whole raid, locked-in votes, blind until you vote or the poll closes).
+- Added a **contender picker popover** on both Roll and Poll so the ML can pick any 2+ responders (with tied/top contenders pre-selected).
+- Bundled the Raid Poll voice cue (`Media/poll.mp3`) with a personal **Raid Poll Voice Cue** toggle in Settings.
+- Added a **right-click context menu** on Council rows (Ask to Re-choose, Set Response, Award Item, Whisper).
+- Replaced `Poll`, `Roll`, `DE`, and `Bank` text buttons with crisp in-game WoW icons.
+
 ## 1.0.0 - 2026-12-11
 - Minimal corpse-direct Master Loot Council addon for WoW Forever.
 - Dedicated Council window (`/dc`) with Marketplace-style left-side loot icon tabs, stable option-priority A-Z ordering, optional Blind Voting, and direct `GiveMasterLoot` awarding.

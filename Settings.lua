@@ -649,7 +649,14 @@ local function buildBottomSections(parent, y)
         end)
     mapCb:SetPoint("TOPLEFT", parent, "TOPLEFT", leftX, y - 72)
 
-    makeDropdown(parent, leftX, y - 100, "Timeout:", 62, 160,
+    local soundCb = W.Toggle(parent, "Raid Poll Voice Cue",
+        function() return not (ns.db and ns.db.settings and ns.db.settings.pollSound == false) end,
+        function(v)
+            if ns.db then ns.db.settings.pollSound = v end
+        end)
+    soundCb:SetPoint("TOPLEFT", parent, "TOPLEFT", leftX, y - 96)
+
+    makeDropdown(parent, leftX, y - 124, "Timeout:", 62, 160,
         function() return TIMEOUT_CHOICES end,
         function() return tonumber(ns.Store.Setup().timeout) or 0 end,
         function(val)
@@ -720,7 +727,7 @@ local function buildBottomSections(parent, y)
     histBtn:SetPoint("LEFT", councilBtn, "RIGHT", 6, 0)
 
     -- Debug Mode section (full width below)
-    local dy = math.min(y - 134, deEndY - 56)
+    local dy = math.min(y - 158, deEndY - 56)
     sectionHeader(parent, leftX, dy, "Debug Mode")
     dy = dy - 22
 
@@ -785,6 +792,7 @@ local function buildBottomSections(parent, y)
         annCb:Update()
         passCb:Update()
         mapCb:Update()
+        soundCb:Update()
         dbgCb:Update()
         logCb:Update()
 

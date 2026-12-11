@@ -14,8 +14,15 @@ local PAD = 12
 local SIDE_TAB_SIZE = 34
 local SIDE_TAB_GAP = 4
 local MAX_SIDE_TABS = 10
+local ACTION_ICON_SIZE = 26
 local CAND_ROW_H = 28
 local MAX_CAND_ROWS = 11
+
+-- Verified WoW Forever in-game action icons
+local ICON_ROLL = "Interface\\Buttons\\UI-GroupLoot-Dice-Up"
+local ICON_DE = "Interface\\Buttons\\UI-GroupLoot-DE-Up"
+local ICON_BANK = "Interface\\Buttons\\UI-GroupLoot-Coin-Up"
+local ICON_POLL = "Interface\\Icons\\INV_Misc_GroupLooking"
 
 local win
 local lootSideTabs = {}
@@ -25,6 +32,29 @@ local candScroll
 local itemHeader = {}
 local activeBody
 local emptyState
+
+-- Contender picker popover (shared by Roll and Poll buttons)
+local PICKER_W = 248
+local PICKER_ROW_H = 24
+local MAX_PICKER_ROWS = 8
+local pickerMenu
+local pickerRows = {}
+local pickerResponders = {}
+local pickerChecked = {}
+local pickerOffset = 0
+local pickerMode = "roll" -- "roll" | "poll"
+local pickerTitle
+local pickerGoBtn
+
+-- Right-click candidate context menu
+local CTX_W = 190
+local CTX_ROW_H = 22
+local MAX_CTX_ROWS = 12
+local ctxMenu
+local ctxTitle
+local ctxRows = {}
+local ctxTarget = nil
+local openRowContextMenu
 
 -- Helpers -------------------------------------------------------------------
 
@@ -83,11 +113,11 @@ local function createCandRow(parent, idx)
 
     row.name = W.Text(row, 12, Theme.text)
     row.name:SetPoint("LEFT", 6, 0)
-    row.name:SetWidth(134)
+    row.name:SetWidth(152)
 
     row.resp = W.Text(row, 11, Theme.muted)
     row.resp:SetPoint("LEFT", row.name, "RIGHT", 6, 0)
-    row.resp:SetWidth(86)
+    row.resp:SetWidth(82)
 
     row.gear = {}
     for g = 1, 2 do
@@ -110,7 +140,7 @@ local function createCandRow(parent, idx)
 
     row.note = W.Text(row, 11, Theme.muted)
     row.note:SetPoint("LEFT", row.resp, "RIGHT", 58, 0)
-    row.note:SetWidth(140)
+    row.note:SetWidth(124)
     row.noteBtn = CreateFrame("Frame", nil, row)
     row.noteBtn:SetAllPoints(row.note)
     row.noteBtn:EnableMouse(true)
@@ -153,14 +183,334 @@ local function createCandRow(parent, idx)
     end)
     row.awardBtn:SetPoint("RIGHT", -4, 0)
 
+    row:EnableMouse(true)
+    row:SetScript("OnMouseUp", function(self, button)
+        if button == "RightButton" and self.candData and openRowContextMenu then
+            openRowContextMenu(self, self.candData)
+        end
+    end)
+
     return row
+end
+
+-- Contender picker popover for Roll / Poll ----------------------------------
+
+local function countPickerChecked()
+    local list = {}
+    for _, r in ipairs(pickerResponders) do
+        if pickerChecked[r.name] then
+            list[#list + 1] = r.name
+        end
+    end
+    return list
+end
+
+local function refreshPicker()
+    if not pickerMenu then
+        return
+    end
+    local total = #pickerResponders
+    local shown = math.min(total, MAX_PICKER_ROWS)
+    local maxOff = math.max(0, total - MAX_PICKER_ROWS)
+    if pickerOffset > maxOff then
+        pickerOffset = maxOff
+    end
+    pickerTitle:SetText(pickerMode == "poll" and "Poll Contenders" or "Roll Contenders")
+
+    for i = 1, MAX_PICKER_ROWS do
+        local r = pickerResponders[pickerOffset + i]
+        local row = pickerRows[i]
+        if r and i <= shown then
+            row.candName = r.name
+            row.check:SetColorTexture(Theme.accent[1], Theme.accent[2], Theme.accent[3], 1)
+            row.check:SetShown(pickerChecked[r.name] == true)
+            row.name:SetText(Theme.ClassHex(r.class) .. r.name .. "|r")
+            row.resp:SetText("|cff" .. ns.ColorToHex(r.color) .. (r.label or "") .. "|r")
+            row:Show()
+        else
+            row.candName = nil
+            row:Hide()
+        end
+    end
+
+    local chosen = countPickerChecked()
+    local verb = (pickerMode == "poll") and "Start Poll" or "Roll"
+    pickerGoBtn:SetLabel(verb .. " (" .. #chosen .. ")")
+    pickerGoBtn:SetDisabled(#chosen < 2)
+    pickerMenu:SetHeight(28 + math.max(1, shown) * PICKER_ROW_H + 34)
+end
+
+local function ensurePickerMenu()
+    if pickerMenu then
+        return pickerMenu
+    end
+    pickerMenu = W.Panel(win, { 0.05, 0.05, 0.06, 0.98 }, Theme.borderControl)
+    pickerMenu:SetWidth(PICKER_W)
+    pickerMenu:SetFrameStrata("TOOLTIP")
+    pickerMenu:EnableMouse(true)
+    pickerMenu:EnableMouseWheel(true)
+    pickerMenu:SetScript("OnMouseWheel", function(_, delta)
+        local maxOff = math.max(0, #pickerResponders - MAX_PICKER_ROWS)
+        pickerOffset = math.max(0, math.min(maxOff, pickerOffset - delta))
+        refreshPicker()
+    end)
+    pickerMenu:Hide()
+
+    pickerTitle = W.Text(pickerMenu, 11, Theme.accent)
+    pickerTitle:SetPoint("TOPLEFT", 10, -8)
+
+    local closeBtn = W.GlyphButton(pickerMenu, W.ICONS.close, "x", 18, 18, function()
+        pickerMenu:Hide()
+    end, 9)
+    closeBtn:SetPoint("TOPRIGHT", -6, -5)
+
+    for i = 1, MAX_PICKER_ROWS do
+        local row = CreateFrame("Button", nil, pickerMenu)
+        row:SetHeight(PICKER_ROW_H)
+        row:SetPoint("TOPLEFT", pickerMenu, "TOPLEFT", 6, -26 - (i - 1) * PICKER_ROW_H)
+        row:SetPoint("TOPRIGHT", pickerMenu, "TOPRIGHT", -6, -26 - (i - 1) * PICKER_ROW_H)
+
+        row.hover = row:CreateTexture(nil, "BACKGROUND")
+        row.hover:SetAllPoints()
+        row.hover:SetColorTexture(unpack(Theme.hoverWash))
+        row.hover:Hide()
+
+        row.box = W.Panel(row, "input", Theme.borderControl)
+        row.box:SetSize(13, 13)
+        row.box:SetPoint("LEFT", 4, 0)
+        row.check = row.box:CreateTexture(nil, "OVERLAY")
+        row.check:SetPoint("TOPLEFT", 3, -3)
+        row.check:SetPoint("BOTTOMRIGHT", -3, 3)
+
+        row.name = W.Text(row, 11, Theme.text)
+        row.name:SetPoint("LEFT", row.box, "RIGHT", 7, 0)
+        row.name:SetWidth(134)
+
+        row.resp = W.Text(row, 10, Theme.muted, "RIGHT")
+        row.resp:SetPoint("RIGHT", -4, 0)
+        row.resp:SetWidth(68)
+
+        row:SetScript("OnEnter", function(self) self.hover:Show() end)
+        row:SetScript("OnLeave", function(self) self.hover:Hide() end)
+        row:SetScript("OnClick", function(self)
+            if self.candName then
+                pickerChecked[self.candName] = not pickerChecked[self.candName]
+                refreshPicker()
+            end
+        end)
+        pickerRows[i] = row
+    end
+
+    local cancelBtn = W.Button(pickerMenu, "Cancel", 64, 22, function()
+        pickerMenu:Hide()
+    end)
+    cancelBtn:SetPoint("BOTTOMLEFT", 8, 6)
+
+    pickerGoBtn = W.Button(pickerMenu, "Roll", 112, 22, function()
+        local s = ns.Session.active
+        local chosen = countPickerChecked()
+        pickerMenu:Hide()
+        if not s or #chosen < 2 then
+            return
+        end
+        if pickerMode == "poll" then
+            ns.MasterLoot.StartPoll(s.selectedIdx, chosen)
+        else
+            ns.MasterLoot.SimulateRoll(s.selectedIdx, chosen)
+        end
+    end)
+    pickerGoBtn:SetPoint("BOTTOMRIGHT", -8, 6)
+    pickerGoBtn:SetTint(Theme.accent)
+
+    return pickerMenu
+end
+
+local function openContenderPicker(mode, anchorBtn)
+    local s = ns.Session.active
+    if not s then
+        return
+    end
+    local responders = ns.Session.AllResponders(s.selectedIdx)
+    if #responders < 2 then
+        ns.Print("Need at least 2 responders to " .. mode .. ".")
+        return
+    end
+    ensurePickerMenu()
+    if pickerMenu:IsShown() and pickerMode == mode then
+        pickerMenu:Hide()
+        return
+    end
+    pickerMode = mode
+    pickerResponders = responders
+    pickerChecked = {}
+    pickerOffset = 0
+
+    -- Pre-check the smart tiebreaker / top-tier contenders by default.
+    for _, name in ipairs(ns.Session.PickRollCandidates(s.selectedIdx)) do
+        pickerChecked[name] = true
+    end
+
+    pickerMenu:ClearAllPoints()
+    pickerMenu:SetPoint("TOPRIGHT", anchorBtn, "BOTTOMRIGHT", 0, -4)
+    if ctxMenu then ctxMenu:Hide() end
+    refreshPicker()
+    pickerMenu:Show()
+end
+
+-- Right-click candidate context menu ----------------------------------------
+
+local function ensureCtxMenu()
+    if ctxMenu then
+        return ctxMenu
+    end
+    ctxMenu = W.Panel(win, { 0.05, 0.05, 0.06, 0.98 }, Theme.borderControl)
+    ctxMenu:SetWidth(CTX_W)
+    ctxMenu:SetFrameStrata("TOOLTIP")
+    ctxMenu:EnableMouse(true)
+    ctxMenu:Hide()
+
+    ctxTitle = W.Text(ctxMenu, 11, Theme.text)
+    ctxTitle:SetPoint("TOPLEFT", 10, -7)
+    ctxTitle:SetWidth(CTX_W - 32)
+
+    local closeBtn = W.GlyphButton(ctxMenu, W.ICONS.close, "x", 16, 16, function()
+        ctxMenu:Hide()
+    end, 8)
+    closeBtn:SetPoint("TOPRIGHT", -5, -5)
+
+    for i = 1, MAX_CTX_ROWS do
+        local btn = CreateFrame("Button", nil, ctxMenu)
+        btn:SetHeight(CTX_ROW_H)
+        btn:SetPoint("TOPLEFT", ctxMenu, "TOPLEFT", 4, -24 - (i - 1) * CTX_ROW_H)
+        btn:SetPoint("TOPRIGHT", ctxMenu, "TOPRIGHT", -4, -24 - (i - 1) * CTX_ROW_H)
+        btn.hover = btn:CreateTexture(nil, "BACKGROUND")
+        btn.hover:SetAllPoints()
+        btn.hover:SetColorTexture(unpack(Theme.hoverWash))
+        btn.hover:Hide()
+        btn.label = W.Text(btn, 11, Theme.text)
+        btn.label:SetPoint("LEFT", 6, 0)
+        btn.label:SetPoint("RIGHT", -6, 0)
+        btn:SetScript("OnEnter", function(self)
+            if not self.isHeader then self.hover:Show() end
+        end)
+        btn:SetScript("OnLeave", function(self) self.hover:Hide() end)
+        btn:SetScript("OnClick", function(self)
+            if self.action then
+                ctxMenu:Hide()
+                self.action()
+            end
+        end)
+        ctxRows[i] = btn
+    end
+    return ctxMenu
+end
+
+openRowContextMenu = function(anchorRow, candData)
+    local s = ns.Session.active
+    local item = s and s.items[s.selectedIdx]
+    if not (s and item and candData) then
+        return
+    end
+    ensureCtxMenu()
+    if pickerMenu then pickerMenu:Hide() end
+
+    local target = candData.name
+    if ctxMenu:IsShown() and ctxTarget == target then
+        ctxMenu:Hide()
+        return
+    end
+    ctxTarget = target
+    ctxTitle:SetText(Theme.ClassHex(candData.class) .. target .. "|r")
+
+    local isML = ns.MasterLoot.IsMasterLooter()
+    local open = (item.awardedTo == nil)
+    local actions = {}
+
+    if isML and open then
+        actions[#actions + 1] = {
+            label = "Ask to Re-choose",
+            color = Theme.accent,
+            action = function()
+                ns.MasterLoot.RequestReroll(s.selectedIdx, target)
+            end,
+        }
+        actions[#actions + 1] = {
+            label = "Award Item",
+            color = Theme.good,
+            action = function()
+                ns.MasterLoot.AwardItem(s.selectedIdx, target)
+            end,
+        }
+    end
+
+    actions[#actions + 1] = {
+        label = "Whisper " .. target,
+        color = Theme.text,
+        action = function()
+            if ChatFrame_SendTell then
+                ChatFrame_SendTell(target)
+            end
+        end,
+    }
+
+    if isML and open then
+        actions[#actions + 1] = {
+            label = "Set Response:",
+            color = Theme.dim,
+            isHeader = true,
+        }
+        for _, r in ipairs(s.responses or {}) do
+            local respId = r.id
+            actions[#actions + 1] = {
+                label = "  " .. r.label,
+                color = ns.HexToColor(r.color),
+                action = function()
+                    ns.MasterLoot.OverrideResponse(s.selectedIdx, target, respId)
+                end,
+            }
+        end
+        actions[#actions + 1] = {
+            label = "  Pass",
+            color = Theme.muted,
+            action = function()
+                ns.MasterLoot.OverrideResponse(s.selectedIdx, target, ns.Store.PASS_ID)
+            end,
+        }
+    end
+
+    local count = math.min(#actions, MAX_CTX_ROWS)
+    for i = 1, MAX_CTX_ROWS do
+        local spec = actions[i]
+        local btn = ctxRows[i]
+        if spec and i <= count then
+            btn.action = spec.action
+            btn.isHeader = spec.isHeader == true
+            btn.label:SetText(spec.label)
+            btn.label:SetTextColor(unpack(spec.color or Theme.text))
+            btn:Show()
+        else
+            btn.action = nil
+            btn.isHeader = false
+            btn:Hide()
+        end
+    end
+
+    ctxMenu:SetHeight(28 + count * CTX_ROW_H + 4)
+    ctxMenu:ClearAllPoints()
+    ctxMenu:SetPoint("TOPLEFT", anchorRow, "BOTTOMLEFT", 60, 4)
+    ctxMenu:Show()
 end
 
 -- Window construction -------------------------------------------------------
 
 local function buildWindow()
     if win then
-        return win
+        win:HookScript("OnHide", function()
+        if pickerMenu then pickerMenu:Hide() end
+        if ctxMenu then ctxMenu:Hide() end
+    end)
+
+    return win
     end
     win = W.Window("DancouncilCouncilWindow", WIN_W, WIN_H, "Council", function(point, relPoint, x, y)
         if ns.db and ns.db.settings then
@@ -221,31 +571,65 @@ local function buildWindow()
 
     itemHeader.name = W.Text(bar, 12, Theme.text)
     itemHeader.name:SetPoint("TOPLEFT", iconBtn, "TOPRIGHT", 8, -1)
-    itemHeader.name:SetWidth(285)
+    itemHeader.name:SetWidth(290)
 
     itemHeader.meta = W.Text(bar, 10, Theme.muted)
     itemHeader.meta:SetPoint("BOTTOMLEFT", iconBtn, "BOTTOMRIGHT", 8, 1)
 
-    itemHeader.endBtn = W.Button(bar, "End", 48, 20, function()
+    itemHeader.endBtn = W.Button(bar, "End", 46, 24, function()
         ns.MasterLoot.EndSession()
     end)
     itemHeader.endBtn:SetPoint("RIGHT", -8, 0)
+    W.Tooltip(itemHeader.endBtn, function(tip)
+        tip:SetText("End Session", 1, 1, 1)
+        tip:AddLine("Closes the active loot session for the raid.", 0.75, 0.75, 0.75, true)
+    end)
 
-    itemHeader.bankBtn = W.Button(bar, "Bank", 50, 20, function()
+    itemHeader.bankBtn = W.IconButton(bar, ACTION_ICON_SIZE, function()
         local s = ns.Session.active
         if s then
             ns.MasterLoot.AwardItem(s.selectedIdx, "Guild Bank", "Bank")
         end
+    end, { noCrop = true, pad = 2 })
+    itemHeader.bankBtn:SetIcon(ICON_BANK)
+    itemHeader.bankBtn:SetPoint("RIGHT", itemHeader.endBtn, "LEFT", -10, 0)
+    W.Tooltip(itemHeader.bankBtn, function(tip)
+        tip:SetText("Guild Bank", 1, 1, 1)
+        tip:AddLine("Award item to Guild Bank.", 0.75, 0.75, 0.75, true)
     end)
-    itemHeader.bankBtn:SetPoint("RIGHT", itemHeader.endBtn, "LEFT", -6, 0)
 
-    itemHeader.deBtn = W.Button(bar, "DE", 40, 20, function()
+    itemHeader.deBtn = W.IconButton(bar, ACTION_ICON_SIZE, function()
         local s = ns.Session.active
         if s then
             ns.MasterLoot.AwardItem(s.selectedIdx, "Disenchant", "Disenchant")
         end
+    end, { noCrop = true, pad = 2 })
+    itemHeader.deBtn:SetIcon(ICON_DE)
+    itemHeader.deBtn:SetPoint("RIGHT", itemHeader.bankBtn, "LEFT", -4, 0)
+    W.Tooltip(itemHeader.deBtn, function(tip)
+        tip:SetText("Disenchant", 1, 1, 1)
+        tip:AddLine("Send item to your DE priority queue (or yourself if empty).", 0.75, 0.75, 0.75, true)
     end)
-    itemHeader.deBtn:SetPoint("RIGHT", itemHeader.bankBtn, "LEFT", -6, 0)
+
+    itemHeader.rollBtn = W.IconButton(bar, ACTION_ICON_SIZE, function(self)
+        openContenderPicker("roll", self)
+    end, { noCrop = true, pad = 2 })
+    itemHeader.rollBtn:SetIcon(ICON_ROLL)
+    itemHeader.rollBtn:SetPoint("RIGHT", itemHeader.deBtn, "LEFT", -4, 0)
+    W.Tooltip(itemHeader.rollBtn, function(tip)
+        tip:SetText("Tiebreaker Roll (1-100)", 1, 1, 1)
+        tip:AddLine("Pick any 2+ responders to roll off (tied/top contenders pre-selected).", 0.75, 0.75, 0.75, true)
+    end)
+
+    itemHeader.pollBtn = W.IconButton(bar, ACTION_ICON_SIZE, function(self)
+        openContenderPicker("poll", self)
+    end, { pad = 3 })
+    itemHeader.pollBtn:SetIcon(ICON_POLL)
+    itemHeader.pollBtn:SetPoint("RIGHT", itemHeader.rollBtn, "LEFT", -4, 0)
+    W.Tooltip(itemHeader.pollBtn, function(tip)
+        tip:SetText("Raid Poll", 1, 1, 1)
+        tip:AddLine("Pick any 2+ responders for a live raid-wide vote bar graph.", 0.75, 0.75, 0.75, true)
+    end)
 
     -- Column headers
     local cols = CreateFrame("Frame", nil, activeBody)
@@ -258,9 +642,9 @@ local function buildWindow()
         l:SetText(text)
     end
     colLbl("PLAYER", 6)
-    colLbl("RESPONSE", 146)
-    colLbl("GEAR", 238)
-    colLbl("NOTE", 290)
+    colLbl("RESPONSE", 164)
+    colLbl("GEAR", 252)
+    colLbl("NOTE", 304)
     colLbl("VOTES", 456)
 
     -- Candidate list
@@ -293,6 +677,8 @@ local function buildWindow()
             if ns.Session.active and self.itemIdx then
                 ns.Session.active.selectedIdx = self.itemIdx
                 candOffset = 0
+                if pickerMenu then pickerMenu:Hide() end
+                if ctxMenu then ctxMenu:Hide() end
                 CouncilWindow.Refresh()
             end
         end, { side = "left" })
@@ -327,6 +713,11 @@ local function buildWindow()
         if ns.HistoryWindow then ns.HistoryWindow.Show() end
     end)
     histBtn:SetPoint("RIGHT", settingsBtn, "LEFT", -6, 0)
+
+    win:HookScript("OnHide", function()
+        if pickerMenu then pickerMenu:Hide() end
+        if ctxMenu then ctxMenu:Hide() end
+    end)
 
     return win
 end
@@ -401,6 +792,8 @@ function CouncilWindow.Refresh()
 
     local isML = ns.MasterLoot.IsMasterLooter()
     local isCouncil = ns.MasterLoot.IsPlayerCouncil()
+    itemHeader.pollBtn:SetShown(isML and not cur.awardedTo)
+    itemHeader.rollBtn:SetShown(isML and not cur.awardedTo)
     itemHeader.deBtn:SetShown(isML and not cur.awardedTo)
     itemHeader.bankBtn:SetShown(isML and not cur.awardedTo)
     itemHeader.endBtn:SetShown(isML)
@@ -419,7 +812,12 @@ function CouncilWindow.Refresh()
             row.candName = data.name
             row.candData = data
             row:SetAlpha((data.group == 3) and 0.55 or 1)
-            row.name:SetText(Theme.ClassHex(data.class) .. data.name .. "|r")
+            local rollTag = ""
+            if data.roll then
+                local rHex = data.isRollWinner and Theme.Hex(Theme.accent) or Theme.Hex(Theme.muted)
+                rollTag = " " .. rHex .. "[" .. data.roll .. "]|r"
+            end
+            row.name:SetText(Theme.ClassHex(data.class) .. data.name .. "|r" .. rollTag)
 
             if data.response then
                 row.resp:SetText("|cff" .. ns.ColorToHex(data.response.color) .. data.response.label .. "|r")
@@ -490,6 +888,11 @@ function CouncilWindow.Toggle()
 end
 
 function CouncilWindow.Frame()
+    win:HookScript("OnHide", function()
+        if pickerMenu then pickerMenu:Hide() end
+        if ctxMenu then ctxMenu:Hide() end
+    end)
+
     return win
 end
 

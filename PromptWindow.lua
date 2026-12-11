@@ -518,9 +518,241 @@ function PromptWindow.ShowRaiderPopup()
     end
 end
 
+local pollFrame
+
 function PromptWindow.HideAll()
     if mlFrame then mlFrame:Hide() end
     if raiderFrame then raiderFrame:Hide() end
+    if pollFrame then pollFrame:Hide() end
+end
+
+-- Raid-wide tiebreaker Poll Popup with live mini bar graph ------------------
+
+local POLL_W = 390
+local POLL_ROW_H = 30
+local POLL_ROW_GAP = 5
+local MAX_POLL_ROWS = 8
+
+local pollItemIdx = nil
+local pollRows = {}
+local pollStartedAt = 0
+
+local function buildPollRow(parent, idx)
+    local row = CreateFrame("Button", nil, parent)
+    row:SetHeight(POLL_ROW_H)
+    row:SetPoint("TOPLEFT", parent, "TOPLEFT", PAD, -(W.TITLE_BAR_HEIGHT + 48 + (idx - 1) * (POLL_ROW_H + POLL_ROW_GAP)))
+    row:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -PAD, -(W.TITLE_BAR_HEIGHT + 48 + (idx - 1) * (POLL_ROW_H + POLL_ROW_GAP)))
+
+    row.bg = row:CreateTexture(nil, "BACKGROUND")
+    row.bg:SetAllPoints()
+    row.bg:SetColorTexture(unpack(Theme.inset))
+    row.border = W.Border(row, Theme.border, "BORDER")
+
+    -- Live percentage mini bar fill
+    row.fill = row:CreateTexture(nil, "ARTWORK")
+    row.fill:SetPoint("TOPLEFT", 1, -1)
+    row.fill:SetPoint("BOTTOMLEFT", 1, 1)
+    row.fill:SetWidth(1)
+    row.fill:Hide()
+
+    row.edge = row:CreateTexture(nil, "OVERLAY")
+    row.edge:SetPoint("TOPLEFT", 1, -1)
+    row.edge:SetPoint("BOTTOMLEFT", 1, 1)
+    row.edge:SetWidth(3)
+
+    row.hover = row:CreateTexture(nil, "HIGHLIGHT")
+    row.hover:SetAllPoints()
+    row.hover:SetColorTexture(unpack(Theme.hoverWash))
+
+    row.name = W.Text(row, 12, Theme.text)
+    row.name:SetPoint("LEFT", 10, 0)
+    row.name:SetWidth(210)
+
+    row.stats = W.Text(row, 11, Theme.muted, "RIGHT")
+    row.stats:SetPoint("RIGHT", -10, 0)
+
+    row:SetScript("OnClick", function(self)
+        if not self.locked and pollItemIdx and self.candName then
+            ns.MasterLoot.CastPollVote(pollItemIdx, self.candName)
+        end
+    end)
+    return row
+end
+
+local function onPollTick()
+    if not (pollFrame and pollFrame:IsShown() and pollItemIdx) then
+        return
+    end
+    local s = ns.Session.active
+    local item = s and s.items[pollItemIdx]
+    local poll = item and item.poll
+    if not poll then
+        pollFrame:Hide()
+        return
+    end
+    if not poll.active then
+        pollFrame.subtitle:SetText("Closed")
+        return
+    end
+    local dur = tonumber(poll.duration) or 0
+    if dur <= 0 then
+        pollFrame.subtitle:SetText("Open")
+        return
+    end
+    local elapsed = (GetTime and GetTime() or ns.Now()) - pollStartedAt
+    local rem = math.max(0, dur - elapsed)
+    local secs = math.ceil(rem)
+    pollFrame.subtitle:SetText((secs <= 5 and Theme.Hex(Theme.bad) or Theme.Hex(Theme.muted)) .. secs .. "s|r")
+    if rem <= 0 and ns.MasterLoot.IsMasterLooter() then
+        ns.MasterLoot.ClosePoll(pollItemIdx)
+    end
+end
+
+local function buildPollPopup()
+    if pollFrame then
+        return pollFrame
+    end
+    pollFrame = W.Window("DancouncilPollPopup", POLL_W, 240, "Raid Poll")
+    pollFrame:SetPoint("CENTER", UIParent, "CENTER", 0, 40)
+
+    local hdr = W.Panel(pollFrame, "inset")
+    hdr:SetPoint("TOPLEFT", pollFrame, "TOPLEFT", PAD, -(W.TITLE_BAR_HEIGHT + 6))
+    hdr:SetPoint("TOPRIGHT", pollFrame, "TOPRIGHT", -PAD, -(W.TITLE_BAR_HEIGHT + 6))
+    hdr:SetHeight(34)
+
+    local iconBtn = CreateFrame("Button", nil, hdr)
+    iconBtn:SetSize(24, 24)
+    iconBtn:SetPoint("LEFT", 6, 0)
+    pollFrame.tile = W.IconTile(iconBtn, 24)
+    pollFrame.tile:SetAllPoints()
+    iconBtn:SetScript("OnEnter", function(self)
+        local s = ns.Session.active
+        local item = s and pollItemIdx and s.items[pollItemIdx]
+        if item then showItemTooltip(self, item) end
+    end)
+    iconBtn:SetScript("OnLeave", function()
+        if GameTooltip then GameTooltip:Hide() end
+    end)
+
+    pollFrame.itemName = W.Text(hdr, 12, Theme.text)
+    pollFrame.itemName:SetPoint("LEFT", iconBtn, "RIGHT", 8, 0)
+    pollFrame.itemName:SetWidth(230)
+
+    pollFrame.totalText = W.Text(hdr, 11, Theme.muted, "RIGHT")
+    pollFrame.totalText:SetPoint("RIGHT", -8, 0)
+
+    for i = 1, MAX_POLL_ROWS do
+        pollRows[i] = buildPollRow(pollFrame, i)
+        pollRows[i]:Hide()
+    end
+
+    pollFrame.hint = W.Text(pollFrame, 10, Theme.muted)
+    pollFrame.hint:SetPoint("BOTTOMLEFT", pollFrame, "BOTTOMLEFT", PAD, 11)
+    pollFrame.hint:SetText("Click a player to vote")
+
+    pollFrame.closePollBtn = W.Button(pollFrame, "Close Poll", 78, 22, function()
+        if pollItemIdx then
+            ns.MasterLoot.ClosePoll(pollItemIdx)
+        end
+    end)
+    pollFrame.closePollBtn:SetPoint("BOTTOMRIGHT", pollFrame, "BOTTOMRIGHT", -PAD, 6)
+
+    pollFrame.awardBtn = W.Button(pollFrame, "Award Leader", 98, 22, function()
+        if not pollItemIdx then return end
+        local summary = ns.Session.PollSummary(pollItemIdx, ns.Sync.SelfName())
+        if summary and summary.leader then
+            ns.MasterLoot.ClosePoll(pollItemIdx)
+            ns.MasterLoot.AwardItem(pollItemIdx, summary.leader)
+            pollFrame:Hide()
+        end
+    end)
+    pollFrame.awardBtn:SetPoint("RIGHT", pollFrame.closePollBtn, "LEFT", -6, 0)
+    pollFrame.awardBtn:SetTint(Theme.good)
+
+    pollFrame:SetScript("OnUpdate", onPollTick)
+    return pollFrame
+end
+
+function PromptWindow.RefreshPollPopup()
+    if not (pollFrame and pollItemIdx) then
+        return
+    end
+    local s = ns.Session.active
+    local item = s and s.items[pollItemIdx]
+    local summary = item and ns.Session.PollSummary(pollItemIdx, ns.Sync.SelfName())
+    if not (item and summary) then
+        pollFrame:Hide()
+        return
+    end
+
+    pollFrame.tile.icon:SetTexture(item.texture or "Interface\\Icons\\INV_Misc_QuestionMark")
+    pollFrame.tile:SetQuality(item.quality)
+    pollFrame.itemName:SetText(Theme.QualityHex(item.quality) .. (item.name or "Item") .. "|r")
+    pollFrame.totalText:SetText(summary.total == 1 and "1 vote" or (summary.total .. " votes"))
+
+    local locked = (not summary.active) or summary.hasVoted
+    local count = math.min(#summary.rows, MAX_POLL_ROWS)
+    local barMaxW = POLL_W - PAD * 2 - 2
+    for i = 1, MAX_POLL_ROWS do
+        local data = summary.rows[i]
+        local row = pollRows[i]
+        if data and i <= count then
+            row.candName = data.name
+            row.locked = locked
+            local r, g, b = Theme.ClassColor(data.class)
+            row.edge:SetColorTexture(r, g, b, data.isLeader and 1 or 0.65)
+            if summary.reveal and data.frac > 0 then
+                row.fill:SetColorTexture(r, g, b, data.isLeader and 0.34 or 0.22)
+                row.fill:SetWidth(math.max(4, math.floor(barMaxW * data.frac)))
+                row.fill:Show()
+            else
+                row.fill:Hide()
+            end
+            row.border:SetColor(unpack(data.votedByMe and Theme.accent or Theme.border))
+            local mark = data.votedByMe and (Theme.Hex(Theme.accent) .. "* |r") or ""
+            row.name:SetText(mark .. Theme.ClassHex(data.class) .. data.name .. "|r")
+            if summary.reveal then
+                row.stats:SetText(string.format("%d  (%d%%)", data.count, data.pct))
+                row.stats:SetTextColor(unpack(data.isLeader and Theme.text or Theme.muted))
+            else
+                row.stats:SetText("")
+            end
+            row.hover:SetAlpha(locked and 0 or 1)
+            row:Show()
+        else
+            row.candName = nil
+            row.locked = true
+            row:Hide()
+        end
+    end
+
+    local isML = ns.MasterLoot.IsMasterLooter()
+    pollFrame.closePollBtn:SetShown(isML and summary.active)
+    pollFrame.awardBtn:SetShown(isML and not item.awardedTo)
+    pollFrame.awardBtn:SetDisabled(not (summary.reveal and summary.leader))
+    if not summary.active then
+        pollFrame.hint:SetText(summary.leader and ("Winner: " .. summary.leader) or "Poll tied")
+    elseif summary.hasVoted then
+        pollFrame.hint:SetText("Vote locked in")
+    else
+        pollFrame.hint:SetText("Vote to see standings")
+    end
+
+    local totalH = W.TITLE_BAR_HEIGHT + 52 + count * (POLL_ROW_H + POLL_ROW_GAP) + W.FOOTER_BAR_HEIGHT + 8
+    pollFrame:SetHeight(totalH)
+    onPollTick()
+end
+
+function PromptWindow.ShowPollPopup(idx)
+    buildPollPopup()
+    pollItemIdx = idx
+    pollStartedAt = (GetTime and GetTime() or ns.Now())
+    PromptWindow.RefreshPollPopup()
+    pollFrame:Show()
+end
+
+function PromptWindow.PollFrame()
+    return pollFrame
 end
 
 function PromptWindow.MLFrame()
@@ -534,5 +766,8 @@ end
 ns.OnRefresh(function()
     if raiderFrame and raiderFrame:IsShown() then
         PromptWindow.RefreshRaiderPopup()
+    end
+    if pollFrame and pollFrame:IsShown() then
+        PromptWindow.RefreshPollPopup()
     end
 end)

@@ -362,3 +362,30 @@ function Debug.Reset()
     ns.Print("Cleared debug session and " .. removed .. " debug history entries.")
     ns.Refresh()
 end
+
+-- Streams staggered mock raid votes into an active Raid Poll so the live mini
+-- bar graph can be previewed solo.
+function Debug.SimulatePollVotes(sessionId, idx)
+    local s = ns.Session.active
+    local item = s and s.items[idx]
+    if not (item and item.poll and item.poll.active) then
+        return
+    end
+    local cands = item.poll.candidates
+    if #cands == 0 then
+        return
+    end
+    for i, m in ipairs(MOCK_RAID) do
+        local voter = m.name
+        local pick = cands[((i + idx) % #cands) + 1]
+        schedule(0.35 * i, function()
+            local cur = ns.Session.active
+            local curItem = cur and cur.items[idx]
+            if not (cur and cur.id == sessionId and curItem and curItem.poll and curItem.poll.active) then
+                return
+            end
+            ns.Session.CastPollVote(idx, voter, pick)
+            ns.Refresh()
+        end)
+    end
+end

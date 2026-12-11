@@ -225,6 +225,54 @@ do
     assertEq(rows[4].name, "Dax Ember", "Waiting/No-addon sorted before Pass")
     assertEq(rows[5].name, "Aldric Vance", "Auto-pass sorted last")
 
+    -- Tiebreaker roll: picks tied vote leaders first, else top response tier, guarantees unique rolls
+    ns.Session.ToggleVote(1, "Mira Vane", "Bram Oakhart") -- now Bram=1, Talia=1 (tied!)
+    local tiedPicks = ns.Session.PickRollCandidates(1)
+    assertEq(#tiedPicks, 2, "PickRollCandidates picks 2 tied vote leaders")
+    assertEq(tiedPicks[1], "Bram Oakhart", "Tied pick #1")
+    assertEq(tiedPicks[2], "Talia Crest", "Tied pick #2")
+
+    local seq, seqIdx = { 50, 50, 88 }, 0
+    local results, rollWinner = ns.Session.SimulateRoll(1, function()
+        seqIdx = seqIdx + 1
+        return seq[seqIdx]
+    end)
+    assertEq(#results, 2, "SimulateRoll produces 2 results")
+    assertEq(rollWinner, "Talia Crest", "Higher unique roll wins tiebreaker")
+    assertEq(results[1].roll, 88, "Duplicate 50 re-rolled cleanly to 88")
+    assertEq(results[2].roll, 50, "Second roll is 50")
+
+    -- AllResponders lists all non-Pass responders + Waiting/No-addon/voted raiders (Bram, Talia, Mira, Dax)
+    local allResp = ns.Session.AllResponders(1)
+    assertEq(#allResp, 4, "AllResponders returns all non-Pass responders plus Waiting/No-addon raiders")
+    local customRes, customWin = ns.Session.SimulateRoll(1, function() return 70 end, { "Bram Oakhart", "Mira Vane" })
+    assertEq(#customRes, 2, "SimulateRoll accepts custom 2-player subset across tiers")
+    assertTrue(customWin == "Bram Oakhart" or customWin == "Mira Vane", "Custom subset roll chooses from picked players")
+
+    -- Raid-wide tiebreaker poll (locked vote + hidden standings until voted or closed)
+    local poll = ns.Session.StartPoll(1, nil, 30)
+    assertTrue(poll ~= nil and #poll.candidates == 2, "StartPoll picks the 2 tied contenders")
+    assertTrue(ns.Session.CastPollVote(1, "Voter1", "Talia Crest"), "Poll vote 1 recorded")
+    assertTrue(not ns.Session.CastPollVote(1, "Voter1", "Bram Oakhart"), "Poll vote locks in (cannot change vote)")
+    assertTrue(ns.Session.CastPollVote(1, "Voter2", "Talia Crest"), "Poll vote 2 recorded")
+    assertTrue(ns.Session.CastPollVote(1, "Voter3", "Bram Oakhart"), "Poll vote 3 recorded")
+    assertTrue(not ns.Session.CastPollVote(1, "Voter4", "Nobody"), "Poll rejects non-contender vote")
+
+    local hiddenSum = ns.Session.PollSummary(1, "UnvotedRaider")
+    assertEq(hiddenSum.reveal, false, "Standings hidden before viewer votes")
+    assertEq(hiddenSum.rows[2].count, 0, "Hidden standing masks vote count")
+    assertEq(hiddenSum.rows[2].pct, 0, "Hidden standing masks percentage")
+
+    local summary = ns.Session.PollSummary(1, "Voter1")
+    assertEq(summary.reveal, true, "Standings reveal after viewer votes")
+    assertEq(summary.total, 3, "Poll total votes is 3")
+    assertEq(summary.leader, "Talia Crest", "Poll leader is Talia Crest")
+    assertEq(summary.rows[2].pct, 67, "Talia has 67% of votes")
+    assertTrue(summary.rows[2].votedByMe, "Marks viewer's own vote")
+    ns.Session.ClosePoll(1)
+    assertEq(ns.Session.PollSummary(1, "UnvotedRaider").reveal, true, "Standings reveal to everyone once closed")
+    assertTrue(not ns.Session.CastPollVote(1, "Voter4", "Bram Oakhart"), "Closed poll rejects new votes")
+
     -- Awarding reveals blind votes to everyone
     ns.Session.MarkAwarded(1, "Talia Crest", "BiS", 1700001000)
     assertTrue(ns.Session.CanSeeVotes(1, "Aldric Vance"), "Awarded item reveals blind votes")
@@ -360,6 +408,28 @@ do
     local awLine = peerA.Sync.EncodeAward("raid-1", 1, "Talia Crest", "Mega BiS", 5100)
     peerB.Sync.OnAddonMessage(peerB.Sync.PREFIX, awLine, "RAID", "Aldric Vance")
     assertEq(peerB.Session.active.items[1].awardedTo, "Talia Crest", "Award received by peer")
+
+    -- Sync tiebreaker rolls over RL wire message
+    for _, rlLine in ipairs(peerA.Sync.EncodeRolls("raid-1", 1, { ["Aldric Vance"] = 41, ["Talia Crest"] = 94 })) do
+        peerB.Sync.OnAddonMessage(peerB.Sync.PREFIX, rlLine, "RAID", "Aldric Vance")
+    end
+    assertEq(peerB.Session.active.items[1].rolls["Talia Crest"], 94, "Synced tiebreaker roll received by peer")
+    assertEq(peerB.Session.active.items[1].rollWinner, "Talia Crest", "Synced tiebreaker roll winner computed")
+
+    -- Sync Raid Poll start, vote, and close over PS/PV/PE
+    peerB.Session.active.items[1].awardedTo = nil
+    peerB.Sync.OnAddonMessage(peerB.Sync.PREFIX, peerA.Sync.EncodePollStart("raid-1", 1, 30, { "Aldric Vance", "Talia Crest" }), "RAID", "Aldric Vance")
+    assertTrue(peerB.Session.active.items[1].poll ~= nil and peerB.Session.active.items[1].poll.active, "Peer B received Raid Poll start")
+    peerB.Sync.OnAddonMessage(peerB.Sync.PREFIX, peerA.Sync.EncodePollVote("raid-1", 1, "Talia Crest"), "RAID", "Soren Hale")
+    assertEq(peerB.Session.PollSummary(1).leader, "Talia Crest", "Peer B received live Raid Poll vote")
+    peerB.Sync.OnAddonMessage(peerB.Sync.PREFIX, peerA.Sync.EncodePollEnd("raid-1", 1), "RAID", "Aldric Vance")
+    assertTrue(not peerB.Session.active.items[1].poll.active, "Peer B received Raid Poll close")
+
+    -- Sync ML right-click re-choose (RR) and override response (RO)
+    peerB.Sync.OnAddonMessage(peerB.Sync.PREFIX, peerA.Sync.EncodeOverrideResponse("raid-1", 1, "Talia Crest", "minor"), "RAID", "Aldric Vance")
+    assertEq(peerB.Session.active.items[1].responses["Talia Crest"].responseId, "minor", "RO override response received by peer")
+    peerB.Sync.OnAddonMessage(peerB.Sync.PREFIX, peerA.Sync.EncodeReroll("raid-1", 1, "Talia Crest"), "RAID", "Aldric Vance")
+    assertEq(peerB.Session.active.items[1].responses["Talia Crest"], nil, "RR re-choose clears response on peer")
 end
 
 print(string.format("Unit tests: %d passed, %d failed", passed, failed))

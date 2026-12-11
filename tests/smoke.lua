@@ -119,6 +119,11 @@ _G.GetLootSlotType = function() return 1 end
 _G.GetLootSlotLink = function(slot) return CORPSE_SLOTS[slot] end
 _G.GetMasterLootCandidate = function(_, ci) return ({ "Aldric Vance", "Talia Crest" })[ci] end
 
+local playedSounds = {}
+_G.PlaySoundFile = function(path, channel)
+    playedSounds[#playedSounds + 1] = { path = path, channel = channel }
+    return true, 1
+end
 local givenLoot = {}
 _G.GiveMasterLoot = function(slot, ci)
     givenLoot[#givenLoot + 1] = { slot = slot, ci = ci }
@@ -245,13 +250,29 @@ mlPrompt:Hide()
 onEvent(ns.EventFrame, "LOOT_READY")
 check(not mlPrompt:IsShown(), "Re-opening corpse re-binds slots without re-prompting")
 
--- Raider submits response, council votes, ML awards directly via GiveMasterLoot
+-- Raider submits response, council votes, ML tests tiebreaker Roll, then awards via GiveMasterLoot
 ns.MasterLoot.SubmitResponse(1, "bis", "Last piece", false)
+ns.MasterLoot.OverrideResponse(1, "Talia Crest", "upgrade")
+check(ns.Session.active.items[1].responses["Talia Crest"].responseId == "upgrade", "OverrideResponse updates candidate response")
+ns.MasterLoot.RequestReroll(1, "Aldric Vance")
+check(ns.Session.active.items[1].responses["Aldric Vance"] == nil and ns.PromptWindow.RaiderFrame():IsShown(), "RequestReroll clears self response and re-opens Raider popup")
+ns.MasterLoot.SubmitResponse(1, "bis", "Last piece", false)
+ns.Session.RecordResponse(1, "Talia Crest", { responseId = "bis", note = "Prio", class = "MAGE" })
+local rollRes, rollWin = ns.MasterLoot.SimulateRoll(1)
+check(rollRes and #rollRes == 2 and rollWin ~= nil, "SimulateRoll breaks tie between 2 BiS contenders")
+local poll = ns.MasterLoot.StartPoll(1, { "Aldric Vance", "Talia Crest" })
+check(poll ~= nil and ns.PromptWindow.PollFrame() and ns.PromptWindow.PollFrame():IsShown(), "StartPoll opens live Raid Poll popup")
+check(#playedSounds == 1 and playedSounds[1].path:find("poll%.mp3") ~= nil, "StartPoll plays bundled poll.mp3 voice cue")
+ns.db.settings.pollSound = false
+check(not ns.MasterLoot.PlayPollSound(), "Disabling Raid Poll Voice Cue suppresses sound")
+ns.db.settings.pollSound = true
+ns.MasterLoot.CastPollVote(1, "Talia Crest")
+ns.MasterLoot.ClosePoll(1)
 ns.MasterLoot.ToggleVote(1, "Aldric Vance")
 local awarded = ns.MasterLoot.AwardItem(1, "Talia Crest")
 check(awarded, "AwardItem succeeded")
 check(#givenLoot == 1 and givenLoot[1].slot == 1 and givenLoot[1].ci == 2, "GiveMasterLoot called with slot 1, candidate 2 (Talia)")
-check(#chatSent == 1 and chatSent[1].ch == "RAID", "Raid chat award announcement sent")
+check(#chatSent == 2 and chatSent[2].ch == "RAID", "Raid chat roll + award announcements sent")
 
 local hist = ns.Store.SortedHistory(ns.Store.Guild())
 check(#hist == 1 and hist[1].winner == "Talia Crest", "Award written to guild History")

@@ -34,6 +34,9 @@ local function normalizeItem(raw, idx)
         awardTime = nil,
         responses = {},
         votes = {}, -- [voterName] = candidateName
+        rolls = {}, -- [candidateName] = 1..100 tiebreaker roll
+        rollWinner = nil,
+        poll = nil, -- { active, candidates, votes, startedAt, duration }
     }
 end
 
@@ -138,6 +141,21 @@ function Session.RecordResponse(idx, player, payload)
     return true
 end
 
+-- Clears a player's response on item idx (used when ML asks them to re-choose).
+function Session.ClearResponse(idx, player)
+    local s = Session.active
+    local item = s and s.items[idx]
+    if not item or item.awardedTo then
+        return false
+    end
+    local name = ns.ShortName(player or "")
+    if name == "" then
+        return false
+    end
+    item.responses[name] = nil
+    return true
+end
+
 -- Toggles a council member's single vote on item idx.
 -- Clicking the same candidate again removes the vote.
 function Session.ToggleVote(idx, voter, candidate)
@@ -227,6 +245,324 @@ function Session.MarkAwarded(idx, winner, reason, when)
     return true
 end
 
+-- Picks candidates for a tiebreaker roll:
+--   1. If >= 2 candidates are tied for the most votes, roll those tied leaders.
+--   2. Else pick candidates in the highest-priority active response tier (>= 2).
+--   3. Else all active non-Pass responders (>= 2).
+function Session.PickRollCandidates(idx)
+    local s = Session.active
+    local item = s and s.items[idx]
+    if not item then
+        return {}
+    end
+
+    -- 1. Check tied vote leaders (using raw votes regardless of blind mode).
+    local voteCounts, maxVotes = {}, 0
+    for _, cand in pairs(item.votes) do
+        local n = (voteCounts[cand] or 0) + 1
+        voteCounts[cand] = n
+        if n > maxVotes then
+            maxVotes = n
+        end
+    end
+    if maxVotes > 0 then
+        local tied = {}
+        for cand, n in pairs(voteCounts) do
+            if n == maxVotes then
+                tied[#tied + 1] = cand
+            end
+        end
+        if #tied >= 2 then
+            table.sort(tied, function(a, b) return a:lower() < b:lower() end)
+            return tied
+        end
+    end
+
+    -- 2. Group active responders by response priority tier.
+    local byRank = {}
+    local allActive = {}
+    for name, resp in pairs(item.responses) do
+        if resp.responseId ~= ns.Store.PASS_ID then
+            local rank = s.responseOrder[resp.responseId] or 500
+            byRank[rank] = byRank[rank] or {}
+            byRank[rank][#byRank[rank] + 1] = name
+            allActive[#allActive + 1] = name
+        end
+    end
+    local ranks = {}
+    for r in pairs(byRank) do
+        ranks[#ranks + 1] = r
+    end
+    table.sort(ranks)
+    for _, r in ipairs(ranks) do
+        if #byRank[r] >= 2 then
+            table.sort(byRank[r], function(a, b) return a:lower() < b:lower() end)
+            return byRank[r]
+        end
+    end
+
+    table.sort(allActive, function(a, b) return a:lower() < b:lower() end)
+    return allActive
+end
+
+function Session.SetRolls(idx, rollsMap)
+    local s = Session.active
+    local item = s and s.items[idx]
+    if not item then
+        return false
+    end
+    item.rolls = {}
+    local bestName, bestVal = nil, -1
+    for name, val in pairs(rollsMap or {}) do
+        local clean = ns.ShortName(name)
+        local n = tonumber(val)
+        if clean ~= "" and n then
+            item.rolls[clean] = n
+            if n > bestVal or (n == bestVal and (not bestName or clean:lower() < bestName:lower())) then
+                bestVal = n
+                bestName = clean
+            end
+        end
+    end
+    item.rollWinner = bestName
+    return true
+end
+
+-- Returns everyone eligible to be picked for a Roll or Raid Poll:
+-- all non-Pass responders, plus anyone with a council vote, plus Waiting / No-addon
+-- raid members (only unvoted Pass / Auto-Pass players are excluded).
+function Session.AllResponders(idx)
+    local s = Session.active
+    local item = s and s.items[idx]
+    local out = {}
+    if not item then
+        return out
+    end
+    local voteCounts = {}
+    for _, cand in pairs(item.votes) do
+        voteCounts[cand] = (voteCounts[cand] or 0) + 1
+    end
+
+    local seen = {}
+    local function push(name, classToken, hasAddon)
+        if seen[name] then
+            return
+        end
+        seen[name] = true
+        local resp = item.responses[name]
+        local votes = voteCounts[name] or 0
+        local isPass = resp and resp.responseId == ns.Store.PASS_ID
+        if isPass and votes == 0 then
+            return
+        end
+        local group, rank, label, color
+        if resp and not isPass then
+            group = 1
+            rank = s.responseOrder[resp.responseId] or 500
+            label = resp.label
+            color = resp.color
+        else
+            group = 2
+            rank = (votes > 0) and 0 or (hasAddon and 1 or 2)
+            label = isPass and resp.label or (hasAddon and "Waiting" or "No addon")
+            color = ns.Store.PASS_COLOR
+        end
+        out[#out + 1] = {
+            name = name,
+            class = classToken or "PRIEST",
+            label = label,
+            color = color,
+            votes = votes,
+            group = group,
+            rank = rank,
+        }
+    end
+
+    for name, m in pairs(s.roster) do
+        push(name, m.class, m.hasAddon)
+    end
+    for name in pairs(item.responses) do
+        push(name, "PRIEST", true)
+    end
+    for cand in pairs(voteCounts) do
+        push(cand, "PRIEST", true)
+    end
+
+    table.sort(out, function(a, b)
+        if a.group ~= b.group then
+            return a.group < b.group
+        end
+        if a.rank ~= b.rank then
+            return a.rank < b.rank
+        end
+        return a.name:lower() < b.name:lower()
+    end)
+    return out
+end
+
+-- Runs a 1-100 tiebreaker roll with unique values so the tie actually breaks.
+-- Optional customCandidates overrides the default smart tie/tier selection.
+-- Returns sorted results { { name, roll }, ... } (highest first) and winner, or nil.
+function Session.SimulateRoll(idx, rngFn, customCandidates)
+    local s = Session.active
+    local item = s and s.items[idx]
+    if not item or item.awardedTo then
+        return nil, "No open item."
+    end
+    local candidates = customCandidates or Session.PickRollCandidates(idx)
+    if #candidates < 2 then
+        return nil, "Need at least 2 contenders to roll."
+    end
+
+    local rand = rngFn or math.random
+    local used, rolls = {}, {}
+    for _, name in ipairs(candidates) do
+        local v = rand(1, 100)
+        local guard = 0
+        while used[v] and guard < 200 do
+            v = rand(1, 100)
+            guard = guard + 1
+        end
+        used[v] = true
+        rolls[name] = v
+    end
+    Session.SetRolls(idx, rolls)
+
+    local results = {}
+    for name, val in pairs(item.rolls) do
+        results[#results + 1] = { name = name, roll = val }
+    end
+    table.sort(results, function(a, b)
+        if a.roll ~= b.roll then
+            return a.roll > b.roll
+        end
+        return a.name:lower() < b.name:lower()
+    end)
+    return results, item.rollWinner
+end
+
+-- Raid-wide tiebreaker poll -------------------------------------------------
+
+function Session.StartPoll(idx, candidates, duration)
+    local s = Session.active
+    local item = s and s.items[idx]
+    if not item or item.awardedTo then
+        return nil, "No open item."
+    end
+    local list = candidates or Session.PickRollCandidates(idx)
+    if #list < 2 then
+        return nil, "Need at least 2 contenders for a raid poll."
+    end
+    local clean = {}
+    for _, name in ipairs(list) do
+        local n = ns.ShortName(name)
+        if n ~= "" then
+            clean[#clean + 1] = n
+        end
+    end
+    item.poll = {
+        active = true,
+        candidates = clean,
+        votes = {},
+        startedAt = ns.Now(),
+        duration = math.max(0, math.floor(tonumber(duration) or 30)),
+    }
+    return item.poll
+end
+
+function Session.CastPollVote(idx, voter, candidate)
+    local s = Session.active
+    local item = s and s.items[idx]
+    local poll = item and item.poll
+    if not (poll and poll.active) then
+        return false
+    end
+    local v = ns.ShortName(voter)
+    local c = ns.ShortName(candidate)
+    if v == "" or c == "" then
+        return false
+    end
+    -- Votes are locked in once cast (no changing).
+    if poll.votes[v] ~= nil then
+        return false
+    end
+    local allowed = false
+    for _, name in ipairs(poll.candidates) do
+        if name == c then
+            allowed = true
+            break
+        end
+    end
+    if not allowed then
+        return false
+    end
+    poll.votes[v] = c
+    return true
+end
+
+function Session.ClosePoll(idx)
+    local s = Session.active
+    local item = s and s.items[idx]
+    if item and item.poll then
+        item.poll.active = false
+        return true
+    end
+    return false
+end
+
+-- Returns { total, leader, rows = { { name, class, count, pct, isLeader, votedByMe }, ... } }
+function Session.PollSummary(idx, viewerName)
+    local s = Session.active
+    local item = s and s.items[idx]
+    local poll = item and item.poll
+    if not poll then
+        return nil
+    end
+    local counts, total = {}, 0
+    for _, cand in pairs(poll.votes) do
+        counts[cand] = (counts[cand] or 0) + 1
+        total = total + 1
+    end
+    local maxCount, leader, tiedCount = 0, nil, 0
+    for _, name in ipairs(poll.candidates) do
+        local c = counts[name] or 0
+        if c > maxCount then
+            maxCount = c
+            leader = name
+            tiedCount = 1
+        elseif c == maxCount and c > 0 then
+            tiedCount = tiedCount + 1
+        end
+    end
+    local viewer = ns.ShortName(viewerName or "")
+    local myVote = poll.votes[viewer]
+    local hasVoted = (myVote ~= nil)
+    -- Standings stay hidden until the viewer locks in their vote or the poll closes.
+    local reveal = (not poll.active) or hasVoted
+    local rows = {}
+    for _, name in ipairs(poll.candidates) do
+        local c = counts[name] or 0
+        local rosterEntry = s.roster[name]
+        rows[#rows + 1] = {
+            name = name,
+            class = rosterEntry and rosterEntry.class or "PRIEST",
+            count = reveal and c or 0,
+            pct = (reveal and total > 0) and math.floor((c / total) * 100 + 0.5) or 0,
+            frac = (reveal and total > 0) and (c / total) or 0,
+            isLeader = reveal and (maxCount > 0 and c == maxCount) or false,
+            votedByMe = (myVote == name),
+        }
+    end
+    return {
+        active = poll.active,
+        total = total,
+        hasVoted = hasVoted,
+        reveal = reveal,
+        leader = (tiedCount == 1) and leader or nil,
+        rows = rows,
+    }
+end
+
 function Session.AllAwarded()
     local s = Session.active
     if not s or #s.items == 0 then
@@ -297,6 +633,8 @@ function Session.BuildCandidateRows(idx, viewerName)
             voters = vc and vc.voters or {},
             votesVisible = votesVisible,
             votedByMe = (myVote == name),
+            roll = item.rolls and item.rolls[name] or nil,
+            isRollWinner = (item.rollWinner ~= nil and item.rollWinner == name),
             isWinner = (item.awardedTo == name),
             group = group,
             rank = rank,

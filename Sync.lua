@@ -379,6 +379,48 @@ function Sync.EncodeAward(sessId, idx, winner, reason, when)
         math.floor(tonumber(when) or ns.Now()))
 end
 
+function Sync.EncodeRolls(sessId, idx, rollsMap)
+    local parts = {}
+    for _, name in ipairs(ns.SortedKeys(rollsMap)) do
+        parts[#parts + 1] = ns.CleanField(name, 28) .. "=" .. math.floor(tonumber(rollsMap[name]) or 0)
+    end
+    local head = string.format("RL:%s:%s:%d:", Sync.VERSION, ns.CleanField(sessId, 24), idx)
+    local lines = {}
+    Sync.Chunk(lines, head, parts, ";")
+    return lines
+end
+
+function Sync.EncodePollStart(sessId, idx, duration, candidates)
+    local clean = {}
+    for _, name in ipairs(candidates or {}) do
+        clean[#clean + 1] = ns.CleanField(name, 28)
+    end
+    return string.format("PS:%s:%s:%d:%d:%s",
+        Sync.VERSION, ns.CleanField(sessId, 24), idx,
+        math.max(0, math.floor(tonumber(duration) or 30)),
+        table.concat(clean, ";"))
+end
+
+function Sync.EncodePollVote(sessId, idx, candidate)
+    return string.format("PV:%s:%s:%d:%s",
+        Sync.VERSION, ns.CleanField(sessId, 24), idx, ns.CleanField(candidate or "", 32))
+end
+
+function Sync.EncodePollEnd(sessId, idx)
+    return string.format("PE:%s:%s:%d", Sync.VERSION, ns.CleanField(sessId, 24), idx)
+end
+
+function Sync.EncodeReroll(sessId, idx, target)
+    return string.format("RR:%s:%s:%d:%s",
+        Sync.VERSION, ns.CleanField(sessId, 24), idx, ns.CleanField(target or "", 32))
+end
+
+function Sync.EncodeOverrideResponse(sessId, idx, target, responseId)
+    return string.format("RO:%s:%s:%d:%s:%s",
+        Sync.VERSION, ns.CleanField(sessId, 24), idx,
+        ns.CleanField(target or "", 32), ns.CleanField(responseId or ns.Store.PASS_ID, 16))
+end
+
 -- Rate-limited transport queue ----------------------------------------------
 
 local queue, pumping = {}, false
@@ -712,6 +754,32 @@ function Sync.BroadcastAward(sessId, idx, winner, reason, when)
     sendGroup(Sync.EncodeAward(sessId, idx, winner, reason, when), true)
 end
 
+function Sync.BroadcastRolls(sessId, idx, rollsMap)
+    for _, line in ipairs(Sync.EncodeRolls(sessId, idx, rollsMap)) do
+        sendGroup(line, true)
+    end
+end
+
+function Sync.BroadcastPollStart(sessId, idx, duration, candidates)
+    sendGroup(Sync.EncodePollStart(sessId, idx, duration, candidates), true)
+end
+
+function Sync.BroadcastPollVote(sessId, idx, candidate)
+    sendGroup(Sync.EncodePollVote(sessId, idx, candidate), true)
+end
+
+function Sync.BroadcastPollEnd(sessId, idx)
+    sendGroup(Sync.EncodePollEnd(sessId, idx), true)
+end
+
+function Sync.BroadcastReroll(sessId, idx, target)
+    sendGroup(Sync.EncodeReroll(sessId, idx, target), true)
+end
+
+function Sync.BroadcastOverrideResponse(sessId, idx, target, responseId)
+    sendGroup(Sync.EncodeOverrideResponse(sessId, idx, target, responseId), true)
+end
+
 function Sync.BroadcastSessionEnd(sessId)
     sendGroup(string.format("SX:%s:%s", Sync.VERSION, ns.CleanField(sessId, 24)), true)
 end
@@ -977,6 +1045,71 @@ local function handleSessionLine(line, sender)
         local sessId, idx, winner, reason, when = rest:match("^([^:]+):(%d+):([^:]*):([^:]*):(%d+)$")
         if ns.Session.active and ns.Session.active.id == sessId then
             ns.Session.MarkAwarded(tonumber(idx), winner, reason, tonumber(when))
+            ns.Refresh()
+        end
+    elseif kind == "RL" then
+        local sessId, idx, body = rest:match("^([^:]+):(%d+):(.*)$")
+        if ns.Session.active and ns.Session.active.id == sessId then
+            local rolls = {}
+            for name, val in body:gmatch("([^;=]+)=(%d+)") do
+                rolls[name] = tonumber(val)
+            end
+            ns.Session.SetRolls(tonumber(idx), rolls)
+            ns.Refresh()
+        end
+    elseif kind == "PS" then
+        local sessId, idx, dur, list = rest:match("^([^:]+):(%d+):(%d+):(.*)$")
+        if ns.Session.active and ns.Session.active.id == sessId then
+            local cands = {}
+            for name in list:gmatch("[^;]+") do
+                cands[#cands + 1] = name
+            end
+            local iNum = tonumber(idx)
+            ns.Session.StartPoll(iNum, cands, tonumber(dur) or 30)
+            if ns.MasterLoot and ns.MasterLoot.OnPollStarted then
+                ns.MasterLoot.OnPollStarted(iNum)
+            else
+                ns.Refresh()
+            end
+        end
+    elseif kind == "PV" then
+        local sessId, idx, cand = rest:match("^([^:]+):(%d+):(.*)$")
+        if ns.Session.active and ns.Session.active.id == sessId then
+            ns.Session.CastPollVote(tonumber(idx), cleanSender, cand)
+            ns.Refresh()
+        end
+    elseif kind == "PE" then
+        local sessId, idx = rest:match("^([^:]+):(%d+)$")
+        if ns.Session.active and ns.Session.active.id == sessId then
+            ns.Session.ClosePoll(tonumber(idx))
+            ns.Refresh()
+        end
+    elseif kind == "RR" then
+        local sessId, idx, target = rest:match("^([^:]+):(%d+):(.*)$")
+        local iNum = tonumber(idx)
+        if ns.Session.active and ns.Session.active.id == sessId and iNum then
+            ns.Session.ClearResponse(iNum, target)
+            if Sync.IsMe(target) and ns.MasterLoot and ns.MasterLoot.OnRerollRequested then
+                ns.MasterLoot.OnRerollRequested(iNum)
+            else
+                ns.Refresh()
+            end
+        end
+    elseif kind == "RO" then
+        local sessId, idx, target, respId = rest:match("^([^:]+):(%d+):([^:]+):(.*)$")
+        local iNum = tonumber(idx)
+        if ns.Session.active and ns.Session.active.id == sessId and iNum then
+            local item = ns.Session.GetItem(iNum)
+            local prev = item and item.responses[ns.ShortName(target)]
+            ns.Session.RecordResponse(iNum, target, {
+                responseId = respId,
+                note = prev and prev.note or "",
+                gear1 = prev and prev.gear1,
+                gear1Ilvl = prev and prev.gear1Ilvl or 0,
+                gear2 = prev and prev.gear2,
+                gear2Ilvl = prev and prev.gear2Ilvl or 0,
+                autoPassed = false,
+            })
             ns.Refresh()
         end
     elseif kind == "SX" then

@@ -59,6 +59,7 @@ end
 local function defaultSettings()
     return {
         autoPass = false,
+        pollSound = true,
         minimap = { hide = false },
         debugMode = false,
         debugRole = "ml", -- "ml" | "council" | "raider"

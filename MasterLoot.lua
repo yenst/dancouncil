@@ -778,6 +778,185 @@ function MasterLoot.ToggleVote(idx, candidate)
     return chosen
 end
 
+-- Simulates a 1-100 tiebreaker roll for chosen candidates (or smart default),
+-- syncs results to council, and optionally announces the roll in Raid chat.
+function MasterLoot.SimulateRoll(idx, candidates)
+    local s = ns.Session.active
+    local item = s and s.items[idx]
+    if not item or not MasterLoot.IsMasterLooter() then
+        return nil
+    end
+    local results, winnerOrErr = ns.Session.SimulateRoll(idx, nil, candidates)
+    if not results then
+        ns.Print(winnerOrErr or "Cannot roll.")
+        return nil
+    end
+    ns.Sync.BroadcastRolls(s.id, idx, item.rolls)
+
+    local parts = {}
+    for _, r in ipairs(results) do
+        parts[#parts + 1] = r.name .. " (" .. r.roll .. ")"
+    end
+    local text = string.format("[Dancouncil] Roll for %s: %s -> %s wins!",
+        item.link or item.name, table.concat(parts, ", "), winnerOrErr)
+
+    local setup = ns.Store.Setup()
+    if ns.Debug and ns.Debug.IsActive() then
+        ns.Print("|cff9ad1ff[Raid Preview]|r " .. text)
+    elseif setup.announceAwards ~= false and SendChatMessage then
+        if IsInRaid and IsInRaid() then
+            SendChatMessage(text, "RAID")
+        elseif IsInGroup and IsInGroup() then
+            SendChatMessage(text, "PARTY")
+        end
+    else
+        ns.Print(text)
+    end
+    ns.Refresh()
+    return results, winnerOrErr
+end
+
+-- Raid-wide tiebreaker poll + audio cue -------------------------------------
+
+local POLL_SOUND_PATHS = {
+    "Interface\\AddOns\\Dancouncil\\Media\\poll.mp3",
+    "Interface\\AddOns\\Dancouncil\\Media\\poll.ogg",
+}
+
+function MasterLoot.PlayPollSound()
+    if ns.db and ns.db.settings and ns.db.settings.pollSound == false then
+        return false
+    end
+    if PlaySoundFile then
+        for _, path in ipairs(POLL_SOUND_PATHS) do
+            local ok, willPlay = pcall(PlaySoundFile, path, "Master")
+            if ok and willPlay then
+                return true
+            end
+        end
+    end
+    if PlaySound and SOUNDKIT and SOUNDKIT.READY_CHECK then
+        pcall(PlaySound, SOUNDKIT.READY_CHECK, "Master")
+        return true
+    end
+    return false
+end
+
+function MasterLoot.OnPollStarted(idx)
+    MasterLoot.PlayPollSound()
+    if ns.PromptWindow and ns.PromptWindow.ShowPollPopup then
+        ns.PromptWindow.ShowPollPopup(idx)
+    end
+    ns.Refresh()
+end
+
+function MasterLoot.StartPoll(idx, candidates, duration)
+    local s = ns.Session.active
+    local item = s and s.items[idx]
+    if not item or not MasterLoot.IsMasterLooter() then
+        return nil
+    end
+    local poll, err = ns.Session.StartPoll(idx, candidates, duration or 30)
+    if not poll then
+        ns.Print(err or "Cannot start raid poll.")
+        return nil
+    end
+    ns.Sync.BroadcastPollStart(s.id, idx, poll.duration, poll.candidates)
+    MasterLoot.OnPollStarted(idx)
+
+    if s.isMock and ns.Debug and ns.Debug.SimulatePollVotes then
+        ns.Debug.SimulatePollVotes(s.id, idx)
+    end
+    return poll
+end
+
+function MasterLoot.CastPollVote(idx, candidate)
+    local s = ns.Session.active
+    if not s then
+        return false
+    end
+    if ns.Session.CastPollVote(idx, ns.Sync.SelfName(), candidate) then
+        ns.Sync.BroadcastPollVote(s.id, idx, candidate)
+        ns.Refresh()
+        return true
+    end
+    return false
+end
+
+function MasterLoot.ClosePoll(idx)
+    local s = ns.Session.active
+    if not s or not MasterLoot.IsMasterLooter() then
+        return false
+    end
+    if ns.Session.ClosePoll(idx) then
+        ns.Sync.BroadcastPollEnd(s.id, idx)
+        ns.Refresh()
+        return true
+    end
+    return false
+end
+
+-- ML right-click candidate actions: ask to re-choose & override response ----
+
+function MasterLoot.OnRerollRequested(idx)
+    local item = ns.Session.GetItem(idx)
+    if item then
+        ns.Print("Master Looter asked you to re-choose for " .. (item.link or item.name) .. ".")
+    end
+    if ns.PromptWindow and ns.PromptWindow.ShowRaiderPopup then
+        ns.PromptWindow.ShowRaiderPopup()
+    end
+    ns.Refresh()
+end
+
+function MasterLoot.RequestReroll(idx, target)
+    local s = ns.Session.active
+    local item = s and s.items[idx]
+    if not (item and not item.awardedTo and MasterLoot.IsMasterLooter()) then
+        return false
+    end
+    local clean = ns.ShortName(target or "")
+    if clean == "" then
+        return false
+    end
+    ns.Session.ClearResponse(idx, clean)
+    ns.Sync.BroadcastReroll(s.id, idx, clean)
+    if ns.Sync.IsMe(clean) then
+        MasterLoot.OnRerollRequested(idx)
+    else
+        ns.Print("Asked " .. clean .. " to re-choose for " .. (item.link or item.name) .. ".")
+        ns.Refresh()
+    end
+    return true
+end
+
+function MasterLoot.OverrideResponse(idx, target, responseId)
+    local s = ns.Session.active
+    local item = s and s.items[idx]
+    if not (item and not item.awardedTo and MasterLoot.IsMasterLooter()) then
+        return false
+    end
+    local clean = ns.ShortName(target or "")
+    if clean == "" then
+        return false
+    end
+    local prev = item.responses[clean]
+    local rosterEntry = s.roster[clean]
+    ns.Session.RecordResponse(idx, clean, {
+        responseId = responseId,
+        note = prev and prev.note or "",
+        gear1 = prev and prev.gear1,
+        gear1Ilvl = prev and prev.gear1Ilvl or 0,
+        gear2 = prev and prev.gear2,
+        gear2Ilvl = prev and prev.gear2Ilvl or 0,
+        autoPassed = false,
+        class = rosterEntry and rosterEntry.class or MasterLoot.ClassForName(clean),
+    })
+    ns.Sync.BroadcastOverrideResponse(s.id, idx, clean, responseId)
+    ns.Refresh()
+    return true
+end
+
 -- Direct GiveMasterLoot + History write + optional Raid announcement --------
 
 function MasterLoot.AwardItem(idx, winner, reasonOverride)
