@@ -68,3 +68,5 @@ sprite('rays',200,256,repeat(24,(i,d)=>{
     return polygon([point(14,a-.15),point(r,a),point(14,a+.15)],'white')
 }))
 sprite('wave',100,256,'<circle r="48" stroke="white" stroke-width="1.2" fill="none"/>')
+// Dark edging keeps the personal pointer legible against either brass or felt.
+sprite('pointer',24,64,'<path d="M2 -8 0 -7 -2 -8 -10 -10 -10 -3 0 10 10 -3 10 -10Z" fill="#5cfff1" stroke="#05272a" stroke-width="2" stroke-linejoin="round"/>')

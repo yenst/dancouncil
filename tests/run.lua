@@ -489,6 +489,12 @@ end
 -- All roster sizes must fit the supplied sector art and seat the right ticket.
 do
     local wheel = newEnv().Roulette
+    local labels = wheel.RimNames({ "Talia Crest", "Bram Oakhart", "Bram Étoile", "Mira Vane", "Mira Vale" })
+    assertEq(labels[1], "Talia", "One first name on rim")
+    assertEq(labels[2], "Bram O.", "Shared first name includes surname initial")
+    assertEq(labels[3], "Bram É.", "Complete UTF-8 initial")
+    assertEq(labels[4], "Mira #4", "Identical initials use ticket number")
+    assertEq(labels[5], "Mira #5", "Second identical initial remains distinct")
     local names = { "First" }
     for count = 2, 40 do
         names[count] = "Player " .. count

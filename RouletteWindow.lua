@@ -7,9 +7,14 @@ local MEDIA = "Interface\\AddOns\\Dancouncil\\Media\\roulette"
 local RouletteWindow = {}
 ns.RouletteWindow = RouletteWindow
 
-local WHEEL_WIDTH, HEIGHT = 370, 466
+local WHEEL_WIDTH, HEIGHT = 478, 606
+local RIM_RADIUS, RIM_LABEL_WIDTH, RIM_FONT_SIZE = 196, 66, 12
+local POINTER_RADIUS, POINTER_SIZE = 151, 22
+local HALF_TURN = math.pi
+local FALLBACK_WIDTH = 42
+local FALLBACK_OFFSET = 23
 local COLUMN_WIDTH, COLUMN_ROWS = 184, 20
-local LIST_TOP, LIST_HEIGHT, MAX_ROW_HEIGHT = 61, 360, 24
+local LIST_TOP, LIST_HEIGHT, MAX_ROW_HEIGHT = 61, 494, 24
 local NUMBER_WIDTH, GUTTER = 28, 8
 local TRACK_SIZE, HUB_SIZE, SECTOR_SIZE = 320, 144, 64
 local SECTOR_RADIUS, NUMBER_RADIUS = 94, 79
@@ -20,7 +25,6 @@ local BALL_SIZE, SHADOW_SIZE = 16, 20
 local RESULT_SECONDS = 9
 local RUBY, BLACK, GREEN = { 0.88, 0.09, 0.19 }, { 0.22, 0.22, 0.29 }, { 0.06, 0.58, 0.41 }
 local win, currentItem, currentSpin, layout
-local pockets = {}
 
 local function label(size, color, y)
     local text = W.Text(win, size, color, "CENTER")
@@ -75,6 +79,7 @@ local function prepareTickets(names)
     local rows = math.ceil(#names / columns)
     local height = math.min(MAX_ROW_HEIGHT, math.floor(LIST_HEIGHT / rows))
     local me = ns.Sync.SelfName()
+    local labels = Roulette.RimNames(names)
     win:SetWidth(WHEEL_WIDTH + COLUMN_WIDTH * columns)
     win.listTitle:SetText(string.format("Tickets (%d)", #names))
     win.myTicket:SetText("")
@@ -82,6 +87,8 @@ local function prepareTickets(names)
         local row = win.tickets[i] or makeTicket(i)
         win.tickets[i] = row
         row.owner = name
+        row.shortName = labels[i]
+        row.mine = name == me
         row:ClearAllPoints()
         row:SetSize(COLUMN_WIDTH - GUTTER * 2, height)
         local x = WHEEL_WIDTH + GUTTER + math.floor((i - 1) / rows) * COLUMN_WIDTH
@@ -91,8 +98,8 @@ local function prepareTickets(names)
         row.hex = Theme.ClassHex(row.class)
         row.name:SetText(row.hex .. name .. "|r")
         row.number:SetTextColor(Theme.ClassColor(row.class))
-        if name == me then
-            win.myTicket:SetText("You  " .. row.hex .. "#" .. i .. "|r")
+        if row.mine then
+            win.myTicket:SetText("|cff5cfff1You|r  " .. row.hex .. "#" .. i .. "|r")
         end
         row:Show()
     end
@@ -106,16 +113,17 @@ local function build()
     win = W.Window("DancouncilRoulette", WHEEL_WIDTH + COLUMN_WIDTH, HEIGHT, "Casino Royale")
     win:ClearAllPoints()
     win:SetPoint("CENTER", UIParent, "CENTER", 0, 60)
+    win.pockets = {}
     buildList()
     win.prize = label(13, Theme.text, 38)
     win.track = sprite("track", TRACK_SIZE, "ARTWORK", 0)
-    win.track:SetPoint("TOP", win, "TOPLEFT", WHEEL_WIDTH / 2, -62)
+    win.track:SetPoint("TOP", win, "TOPLEFT", WHEEL_WIDTH / 2, -132)
     win.wheel = sprite("hub", HUB_SIZE, "ARTWORK", 3)
     win.wheel:SetPoint("CENTER", win.track)
     win.shadow = sprite("shadow", SHADOW_SIZE, "OVERLAY", 2)
     win.ball = sprite("ball", BALL_SIZE, "OVERLAY", 3)
     win.fx = Effects.Create(win)
-    win.playerName = label(18, Theme.text, 394)
+    win.playerName = label(18, Theme.text, 534)
     win.status = W.Text(win, 12, Theme.muted, "CENTER")
     win.status:SetPoint("BOTTOM", 0, 10)
     win.award = W.Button(win, "Award to Winner", 158, 24, function()
@@ -134,31 +142,55 @@ local function makePocket()
         face = sprite(nil, SECTOR_SIZE, "ARTWORK", 1),
         edge = sprite("divider", SECTOR_SIZE, "ARTWORK", 2),
         number = number,
+        label = W.Text(win, RIM_FONT_SIZE, Theme.text, "CENTER"),
+        pointer = sprite("pointer", POINTER_SIZE, "OVERLAY", 1),
     }
 end
 
+local function bindPocket(pocket, i)
+    local ticket = (i - 1) % layout.count + 1
+    local row = win.tickets[ticket]
+    local color = BLACK
+    if i % 2 == 1 then color = RUBY end
+    if i == layout.pockets and i % 2 == 1 then color = GREEN end
+    pocket.face:SetTexture(MEDIA .. "\\p" .. layout.pockets)
+    pocket.face:SetVertexColor(unpack(color))
+    -- Stagger adjacent two-digit numbers on a full raid wheel.
+    pocket.numberRadius = NUMBER_RADIUS
+    if layout.pockets >= DENSE_POCKETS and i % 2 == 0 then
+        pocket.numberRadius = OUTER_NUMBER_RADIUS
+    end
+    pocket.number:SetText(ticket)
+    pocket.number:SetTextColor(Theme.ClassColor(row.class))
+    pocket.labelRadius = RIM_RADIUS
+    pocket.label:SetWidth(RIM_LABEL_WIDTH)
+    if not pocket.label.SetRotation then
+        pocket.label:SetWidth(FALLBACK_WIDTH)
+        if i % 2 == 0 then
+            pocket.labelRadius = RIM_RADIUS + FALLBACK_OFFSET
+        else
+            pocket.labelRadius = RIM_RADIUS - FALLBACK_OFFSET
+        end
+    end
+    pocket.label:SetText(row.shortName)
+    pocket.label:SetTextColor(Theme.ClassColor(row.class))
+    pocket.mine = row.mine
+    pocket.pointer:SetShown(row.mine)
+end
+
 local function preparePockets()
-    for i = 1, math.max(#pockets, layout.pockets) do
-        local pocket = pockets[i] or makePocket()
-        pockets[i] = pocket
+    for i = 1, math.max(#win.pockets, layout.pockets) do
+        local pocket = win.pockets[i] or makePocket()
+        win.pockets[i] = pocket
         local visible = i <= layout.pockets
         pocket.face:SetShown(visible)
         pocket.edge:SetShown(visible)
         pocket.number:SetShown(visible)
+        pocket.label:SetShown(visible)
         if visible then
-            local color = BLACK
-            if i % 2 == 1 then color = RUBY end
-            if i == layout.pockets and i % 2 == 1 then color = GREEN end
-            pocket.face:SetTexture(MEDIA .. "\\p" .. layout.pockets)
-            pocket.face:SetVertexColor(unpack(color))
-            -- Stagger adjacent two-digit numbers on a full raid wheel.
-            pocket.numberRadius = NUMBER_RADIUS
-            if layout.pockets >= DENSE_POCKETS and i % 2 == 0 then
-                pocket.numberRadius = OUTER_NUMBER_RADIUS
-            end
-            local ticket = (i - 1) % layout.count + 1
-            pocket.number:SetText(ticket)
-            pocket.number:SetTextColor(Theme.ClassColor(win.tickets[ticket].class))
+            bindPocket(pocket, i)
+        else
+            pocket.pointer:Hide()
         end
     end
 end
@@ -172,11 +204,17 @@ end
 local function rotateWheel(angle)
     win.wheel:SetRotation(-angle)
     for i = 1, layout.pockets do
-        local pocket = pockets[i]
+        local pocket = win.pockets[i]
         local a = angle + (i - 1) * layout.step
         place(pocket.face, a, SECTOR_RADIUS, 0, true)
         place(pocket.edge, a + layout.step / 2, SECTOR_RADIUS, 0, true)
         place(pocket.number, a, pocket.numberRadius, 0, false)
+        place(pocket.label, a, pocket.labelRadius, 0, false)
+        -- Flip labels at twelve and six so neither side reads upside down.
+        if pocket.label.SetRotation then pocket.label:SetRotation(HALF_TURN / 2 - a % HALF_TURN) end
+        if pocket.mine then
+            place(pocket.pointer, a, POINTER_RADIUS, 0, true)
+        end
     end
 end
 
@@ -218,7 +256,7 @@ local function reveal(spin)
     win.showingResult = true
     paint(layout.duration)
     Effects.Reveal(win.fx, win)
-    pockets[layout.target + 1].face:SetVertexColor(Theme.accent[1], Theme.accent[2], Theme.accent[3])
+    win.pockets[layout.target + 1].face:SetVertexColor(Theme.accent[1], Theme.accent[2], Theme.accent[3])
     win.highlight:SetColorTexture(Theme.accent[1], Theme.accent[2], Theme.accent[3], 0.18)
     local hex = win.tickets[spin.ticket].hex
     win.playerName:SetText(hex .. "#" .. spin.ticket .. "|r   " .. Theme.Hex(Theme.accent) .. spin.winner .. "|r")

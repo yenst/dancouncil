@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.0.3 - 2026-12-12
+- Added class-colored names around the Casino Royale rim and turquoise pointers on your own pockets.
+
 ## 1.0.2 - 2026-12-12
 - Restricted live Start Council prompts to the assigned raid Master Looter. Solo simulations remain available through `/dc test`.
 - Unified the Council toolbar with matching glyphs for Casino Royale, Raid Poll, Tiebreaker Roll, Disenchant and Guild Bank.

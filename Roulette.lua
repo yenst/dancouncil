@@ -23,6 +23,30 @@ local CONTACTS = {
     { BOUNCE_SECONDS, 0, POCKET_RADIUS, 0 },
 }
 
+-- Forever names are two-part. Disambiguate on the rim while the list keeps
+-- the full spelling. Take a complete UTF-8 initial, including accented letters.
+function Roulette.RimNames(names)
+    local counts, labels, used = {}, {}, {}
+    for i, name in ipairs(names) do
+        local first = name:match("^%S+") or name
+        labels[i] = first
+        counts[first] = (counts[first] or 0) + 1
+    end
+    for i, first in ipairs(labels) do
+        if counts[first] > 1 then
+            local initial = names[i]:match("%s+([^\128-\191][\128-\191]*)")
+            if initial then labels[i] = first .. " " .. initial .. "." end
+        end
+        used[labels[i]] = (used[labels[i]] or 0) + 1
+    end
+    for i, label in ipairs(labels) do
+        if used[label] > 1 then
+            labels[i] = names[i]:match("^%S+") .. " #" .. i
+        end
+    end
+    return labels
+end
+
 -- Returns the pocket layout and the zero-based landing position for a spin.
 function Roulette.Layout(spin)
     local count = #spin.names

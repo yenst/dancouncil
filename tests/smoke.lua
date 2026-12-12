@@ -374,8 +374,20 @@ do
     check(colored == ns.Roulette.Layout(spin).pockets, "Every repeated wheel number uses the owning class")
     local fx = popup.fx
     check(not fx.tile:IsShown() and fx.trail[1]._alpha > fx.trail[2]._alpha, "Gold trail fades behind ball")
+    local myPockets = 0
+    for i, pocket in ipairs(popup.pockets) do
+        local ticket = (i - 1) % #spin.names + 1
+        local mine = spin.names[ticket] == ns.Sync.SelfName()
+        if pocket.pointer:IsShown() then myPockets = myPockets + 1 end
+        check(pocket.label:GetText() == spin.names[ticket]:match("^%S+") and matchesClass(pocket.label, ticket)
+            and pocket.pointer:IsShown() == mine, "Class name and personal arrow on pocket " .. i)
+    end
+    check(myPockets == 10, "All personal pockets marked in a two-player draw")
     local narrowWidth = popup:GetWidth()
     popup:GetScript("OnUpdate")(popup, 1)
+    for _, pocket in ipairs(popup.pockets) do
+        check(math.abs(pocket.label._rotation) <= math.pi / 2, "Names face upright on both halves")
+    end
     check(popup.highlight._anchor == popup.tickets[popup.ticket], "Highlight follows current pocket")
     check(popup.wheel._rotation ~= 0 and not popup.award:IsShown(), "Wheel turns without an early award")
     check(playedSounds[1].path:find("tick") and playedSounds[1].channel == "SFX", "Rail ticks respect SFX")
@@ -449,7 +461,11 @@ do
         and popup.tickets[21].owner == names[21], "Full raid uses two columns in transmitted order")
     check(popup.myTicket:GetText():find("#40", 1, true) and popup.highlight._anchor == popup.tickets[40],
         "Personal ticket and winner match in the second column")
+    check(popup.pockets[40].pointer:IsShown() and popup.pockets[40].label:GetText() == "Aldric",
+        "Full raid points to local ticket 40")
     draw({ "Guest One", "Guest Two" }, 5)
+    check(not popup.pockets[40].pointer:IsShown() and not popup.pockets[40].label:IsShown()
+        and not popup.pockets[1].pointer:IsShown(), "Spectator has no lingering personal arrows")
     check(popup:GetWidth() == narrowWidth and not popup.tickets[3]:IsShown() and not popup.tickets[40]:IsShown()
         and popup.myTicket:GetText() == "", "Smaller spectator draw clears old rows and personal number")
     timers[9]()
