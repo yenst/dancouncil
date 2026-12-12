@@ -152,7 +152,14 @@ local function buildMLPrompt()
     return mlFrame
 end
 
+function PromptWindow.CheckMLPrompt()
+    if mlFrame and mlFrame:IsShown() and not ns.MasterLoot.CanStartCouncil(mlIsMock) then
+        mlFrame:Hide()
+    end
+end
+
 function PromptWindow.ShowMLPrompt(boss, items, isMock)
+    if not ns.MasterLoot.CanStartCouncil(isMock) then return end
     buildMLPrompt()
     mlBoss = boss or "Boss Loot"
     mlItems = items or {}

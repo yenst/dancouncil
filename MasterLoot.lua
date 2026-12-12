@@ -89,23 +89,31 @@ function MasterLoot.GetLootMethod()
     return nil
 end
 
+local function raidUsesMasterLoot(method)
+    if not (IsInRaid and IsInRaid()) or method == nil then return false end
+    if method == "master" then return true end
+    if not (Enum and Enum.LootMethod) then return false end
+    return method == Enum.LootMethod.Masterlooter
+end
+
 function MasterLoot.IsMasterLooter()
     if ns.Debug and ns.Debug.IsActive() then
         return ns.Debug.Role() == "ml"
     end
     local method, partyID, raidID = MasterLoot.GetLootMethod()
-    local isML = (method == "master")
-        or (Enum and Enum.LootMethod and method == Enum.LootMethod.Masterlooter)
-    if not isML then
-        return false
-    end
-    if partyID == 0 then
-        return true
-    end
+    if not raidUsesMasterLoot(method) then return false end
+    if partyID == 0 then return true end
     if raidID and UnitIsUnit then
         return UnitIsUnit("raid" .. raidID, "player")
     end
     return false
+end
+
+-- A simulated ML may open a test prompt, never process a real LOOT_READY.
+function MasterLoot.CanStartCouncil(isMock)
+    if ns.Debug.IsActive() then return isMock == true and ns.Debug.Role() == "ml" end
+    if isMock then return false end
+    return MasterLoot.IsMasterLooter()
 end
 
 -- Scans the guild roster to learn every guildmate's Forever "First Last" name
@@ -601,10 +609,8 @@ local function tryAutoDE(info, bossName)
 end
 
 function MasterLoot.OnLootReady()
-    MasterLoot.lootOpen = true
-    if not MasterLoot.IsMasterLooter() then
-        return
-    end
+    MasterLoot.lootOpen = MasterLoot.CanStartCouncil(false)
+    if not MasterLoot.lootOpen then return end
     local num = GetNumLootItems and GetNumLootItems() or 0
     local threshold = GetLootThreshold and GetLootThreshold() or 3
     local bossName = currentBossName()
@@ -678,7 +684,8 @@ local function processLocalRaiderItems()
 end
 
 function MasterLoot.StartSession(boss, items, isMock)
-    if not items or #items == 0 then
+    -- Group membership or the assigned ML can change while the prompt is open.
+    if not MasterLoot.CanStartCouncil(isMock) or not items or #items == 0 then
         return nil
     end
     local setup = ns.Store.Setup()
@@ -705,6 +712,8 @@ function MasterLoot.StartSession(boss, items, isMock)
 end
 
 function MasterLoot.OnRemoteSessionStart(st)
+    -- Raiders respond to their ML even though they cannot start a council.
+    if not st.isMock and not raidUsesMasterLoot(MasterLoot.GetLootMethod()) then return end
     st.roster = st.roster or MasterLoot.ReadGroupRoster()
     ns.Session.Start(st)
     local myClass = ns.UnitClassToken("player") or "WARRIOR"
@@ -719,7 +728,7 @@ end
 -- Manual /dc add <itemLink|itemID>
 function MasterLoot.AddManualItem(arg)
     if not MasterLoot.IsMasterLooter() then
-        ns.Print("You must be the Master Looter (or enable Debug Mode) to stage an item.")
+        ns.Print("You must be the raid Master Looter to stage an item. Use /dc test for a preview.")
         return false
     end
     local id = ns.ItemIDFromLink(arg)

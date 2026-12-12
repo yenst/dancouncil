@@ -244,6 +244,60 @@ check(#registeredSettings == 1, "Native Blizzard Settings panel registered")
 check(ns.MasterLoot.ClassForName("Aldric Vance") == "WARRIOR", "ClassForName resolves guildmate class from roster")
 check(ns.MasterLoot.ClassForName("Talia Crest") == "MAGE", "ClassForName resolves Talia Crest as MAGE")
 
+-- Only a raid Master Looter may start a live council -------------------------
+do
+    local raid, group, loot = IsInRaid, IsInGroup, GetLootMethod
+    local function noStartPrompt()
+        local prompt = ns.PromptWindow.MLFrame()
+        return not prompt or not prompt:IsShown()
+    end
+    local drops = { { itemID = 19379, name = "Test drop" } }
+    local remote = { id = "gate-test", ml = "Talia Crest", items = drops }
+    IsInRaid = function() return false end
+    IsInGroup = function() return false end
+    onEvent(ns.EventFrame, "LOOT_READY")
+    check(noStartPrompt() and not ns.MasterLoot.lootOpen, "Solo loot ignores stale ML information")
+    IsInGroup = group
+    onEvent(ns.EventFrame, "LOOT_READY")
+    ns.HandleSlash("add 19379")
+    ns.MasterLoot.OnRemoteSessionStart(remote)
+    check(noStartPrompt() and not ns.Session.active, "Party loot, manual staging and party sessions stay quiet")
+
+    ns.HandleSlash("debug ml")
+    onEvent(ns.EventFrame, "LOOT_READY")
+    check(noStartPrompt(), "Debug ML never prompts on real loot")
+    ns.HandleSlash("test")
+    check(not noStartPrompt(), "Explicit test can still show simulated loot outside a raid")
+    ns.HandleSlash("debug off")
+
+    IsInRaid = raid
+    GetLootMethod = function() return "group", 0, 1 end
+    onEvent(ns.EventFrame, "LOOT_READY")
+    ns.MasterLoot.OnRemoteSessionStart(remote)
+    check(noStartPrompt() and not ns.Session.active, "Group Loot raid ignores local and remote starts")
+    GetLootMethod = function() return "master", nil, 2 end
+    onEvent(ns.EventFrame, "LOOT_READY")
+    check(noStartPrompt(), "Ordinary raiders do not get the Start Council prompt")
+    ns.MasterLoot.OnRemoteSessionStart(remote)
+    check(ns.Session.active and ns.PromptWindow.RaiderFrame():IsShown(), "Raiders can respond to the raid ML")
+    ns.Session.End()
+    ns.PromptWindow.HideAll()
+
+    GetLootMethod = function() return "master", nil, 1 end
+    onEvent(ns.EventFrame, "LOOT_READY")
+    check(not noStartPrompt(), "Raid unit index identifies assigned ML")
+    GetLootMethod = function() return "master", nil, 2 end
+    onEvent(ns.EventFrame, "PARTY_LOOT_METHOD_CHANGED")
+    check(noStartPrompt() and not ns.MasterLoot.StartSession("Test", drops, false),
+        "ML reassignment dismisses prompt and blocks stale confirmation")
+    GetLootMethod = loot
+    onEvent(ns.EventFrame, "LOOT_READY")
+    IsInRaid = function() return false end
+    onEvent(ns.EventFrame, "GROUP_ROSTER_UPDATE")
+    check(noStartPrompt(), "Leaving the raid dismisses the start prompt")
+    IsInRaid = raid
+end
+
 -- Corpse-direct Master Loot flow --------------------------------------------
 
 onEvent(ns.EventFrame, "LOOT_READY")

@@ -1,6 +1,7 @@
 # Changelog
 
-## Unreleased
+## 1.0.2 - 2026-12-12
+- Restricted live Start Council prompts to the assigned raid Master Looter. Solo simulations remain available through `/dc test`.
 - Unified the Council toolbar with matching glyphs for Casino Royale, Raid Poll, Tiebreaker Roll, Disenchant and Guild Bank.
 - Added Casino Royale, a synchronized raid draw with a numbered low-poly wheel, bouncing ball, SFX and an **Award to Winner** button for the Master Looter. Try the mock mount with `/dc test`.
 - Added a gold ball trail, rising chimes on the final bounces and a loot reveal in the center of the wheel.

@@ -29,6 +29,8 @@ events:RegisterEvent("LOOT_CLOSED")
 events:RegisterEvent("UI_ERROR_MESSAGE")
 events:RegisterEvent("ENCOUNTER_END")
 events:RegisterEvent("GUILD_ROSTER_UPDATE")
+events:RegisterEvent("GROUP_ROSTER_UPDATE")
+events:RegisterEvent("PARTY_LOOT_METHOD_CHANGED")
 
 events:SetScript("OnEvent", function(_, event, ...)
     if event == "ADDON_LOADED" then
@@ -50,6 +52,8 @@ events:SetScript("OnEvent", function(_, event, ...)
     elseif event == "ENCOUNTER_END" then
         local _, encounterName = ...
         ns.MasterLoot.OnEncounterEnd(encounterName)
+    elseif event == "GROUP_ROSTER_UPDATE" or event == "PARTY_LOOT_METHOD_CHANGED" then
+        ns.PromptWindow.CheckMLPrompt()
     elseif event == "GUILD_ROSTER_UPDATE" then
         ns.MasterLoot.ScanGuildRoster()
         ns.Refresh()
