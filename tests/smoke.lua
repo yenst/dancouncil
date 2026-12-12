@@ -158,7 +158,10 @@ local function makeObj(kind)
         end
         return function(self, ...)
             if k == "Show" then self._shown = true; if self._scripts.OnShow then self._scripts.OnShow(self) end
-            elseif k == "Hide" then self._shown = false
+            elseif k == "Hide" then
+                self._shown = false
+                if self._scripts.OnHide then self._scripts.OnHide(self) end
+            elseif k == "SetAlpha" then self._alpha = ...
             elseif k == "SetShown" then local v = ...; self._shown = v and true or false
             elseif k == "IsShown" then return self._shown
             elseif k == "SetSize" then self._w, self._h = ...
@@ -167,11 +170,16 @@ local function makeObj(kind)
             elseif k == "GetWidth" then return self._w
             elseif k == "GetHeight" then return self._h
             elseif k == "GetEffectiveScale" then return 1
+            elseif k == "SetTextColor" then self._color = { ... }
             elseif k == "SetText" then self._text = tostring((...) or "")
             elseif k == "GetText" then return self._text
             elseif k == "GetFont" then return "Fonts\\FRIZQT__.TTF"
             elseif k == "HasFocus" then return false
             elseif k == "SetEnabled" then self._enabled = (...) == true
+            elseif k == "GetScript" then return self._scripts[...]
+            elseif k == "SetTexture" then self._texture = ...
+            elseif k == "SetAllPoints" then self._anchor = ...
+            elseif k == "SetRotation" then self._rotation = ...
             elseif k == "SetScript" then local ev, fn = ...; self._scripts[ev] = fn
             elseif k == "HookScript" then
                 local ev, fn = ...
@@ -181,7 +189,11 @@ local function makeObj(kind)
                     fn(...)
                 end
             elseif k == "CreateTexture" then return makeObj("Texture")
-            elseif k == "CreateFontString" then return makeObj("FontString")
+            elseif k == "CreateFontString" then
+                local label = makeObj("FontString")
+                self._labels = self._labels or {}
+                self._labels[#self._labels + 1] = label
+                return label
             elseif k == "GetPoint" then return "CENTER", nil, "CENTER", 0, 0
             elseif k == "Click" then if self._scripts.OnClick then self._scripts.OnClick(self, "LeftButton") end
             end
@@ -192,8 +204,10 @@ end
 
 _G.UIParent = makeObj("UIParent")
 _G.GameTooltip = makeObj("GameTooltip")
+local buttons = {}
 _G.CreateFrame = function(frameType, globalName)
     local f = makeObj(frameType)
+    if frameType == "Button" then buttons[#buttons + 1] = f end
     if globalName then
         _G[globalName] = f
     end
@@ -242,6 +256,8 @@ local session = ns.MasterLoot.StartSession("Nefarian", {
     { itemID = 19372, name = "Helm of Endless Rage", link = ITEM_DB[19372][2], quality = 4, ilvl = 74, equipLoc = "INVTYPE_HEAD", lootSlot = 2, typeID = 4, subTypeID = 4 },
 }, false)
 check(session ~= nil, "MasterLoot started session")
+check(session.roster["Talia Crest"].class == "MAGE" and session.roster["Aldric Vance"].class == "WARRIOR",
+    "Raid roster uses class tokens from the second UnitClass result")
 check(ns.CouncilWindow.Frame() and ns.CouncilWindow.Frame():IsShown(), "Council window opened automatically for ML/Council")
 check(ns.PromptWindow.RaiderFrame() and ns.PromptWindow.RaiderFrame():IsShown(), "Raider popup opened for pending items")
 
@@ -260,6 +276,133 @@ ns.MasterLoot.SubmitResponse(1, "bis", "Last piece", false)
 ns.Session.RecordResponse(1, "Talia Crest", { responseId = "bis", note = "Prio", class = "MAGE" })
 local rollRes, rollWin = ns.MasterLoot.SimulateRoll(1)
 check(rollRes and #rollRes == 2 and rollWin ~= nil, "SimulateRoll breaks tie between 2 BiS contenders")
+-- Exercise the actual wheel and preselected picker, including delayed reveal.
+do
+    local candidates = GetMasterLootCandidate
+    GetMasterLootCandidate = function(_, ci) if ci == 1 then return "Talia Crest" end end
+    check(#ns.MasterLoot.RouletteRows(1) == 1, "Exclude raiders unable to receive the drop")
+    GetMasterLootCandidate = candidates
+    local after, timers = C_Timer.After, {}
+    C_Timer.After = function(delay, fn) timers[delay] = fn end
+    local glyphs = {}
+    for _, btn in ipairs(buttons) do
+        if btn.glyphTex then glyphs[btn.glyphTex._texture] = btn end
+    end
+    for _, key in ipairs({ "roulette", "poll", "roll", "disenchant", "bank" }) do
+        local btn = glyphs[ns.W.ICONS[key]]
+        check(btn and btn:GetWidth() == 26 and btn.glyphTex:GetWidth() == 18, "Matching toolbar glyph for " .. key)
+        local file = io.open("Media/icons/" .. key .. ".tga", "rb")
+        check(file and file:seek("end") > 0, "Bundled toolbar texture for " .. key)
+        if file then file:close() end
+    end
+    glyphs[ns.W.ICONS.roulette]:Click()
+    local before = #chatSent
+    for _, btn in ipairs(buttons) do
+        if btn.text and btn.text:GetText() == "Spin (2)" then btn:Click() end
+    end
+    local spin, popup = session.spinning, DancouncilRoulette
+    check(spin and popup:IsShown() and #chatSent == before, "Wheel opens without announcing early")
+    check(popup.tickets[1].number:GetText() == "1" and popup.tickets[1].name:GetText():find(spin.names[1], 1, true)
+        and popup.tickets[2].name:GetText():find(spin.names[2], 1, true), "Roster lists the exact numbered tickets")
+    local function matchesClass(label, ticket)
+        local class = session.roster[spin.names[ticket]].class
+        local r, g, b = ns.Theme.ClassColor(class)
+        local color = label._color
+        return color and color[1] == r and color[2] == g and color[3] == b
+    end
+    check(matchesClass(popup.tickets[1].number, 1) and matchesClass(popup.tickets[2].number, 2),
+        "Ticket numbers match each player's class")
+    local colored = 0
+    for _, label in ipairs(popup._labels) do
+        local ticket = tonumber(label:GetText())
+        if ticket and matchesClass(label, ticket) then colored = colored + 1 end
+    end
+    check(colored == ns.Roulette.Layout(spin).pockets, "Every repeated wheel number uses the owning class")
+    local fx = popup.fx
+    check(not fx.tile:IsShown() and fx.trail[1]._alpha > fx.trail[2]._alpha, "Gold trail fades behind ball")
+    local narrowWidth = popup:GetWidth()
+    popup:GetScript("OnUpdate")(popup, 1)
+    check(popup.highlight._anchor == popup.tickets[popup.ticket], "Highlight follows current pocket")
+    check(popup.wheel._rotation ~= 0 and not popup.award:IsShown(), "Wheel turns without an early award")
+    check(playedSounds[1].path:find("tick") and playedSounds[1].channel == "SFX", "Rail ticks respect SFX")
+    popup:GetScript("OnUpdate")(popup, spin.duration - 4)
+    check(session.spinning == spin and not popup.award:IsShown() and #chatSent == before,
+        "When the ball first drops, the winner is still hidden")
+    popup:GetScript("OnUpdate")(popup, 1)
+    check(popup.ball:GetWidth() > 16 and playedSounds[#playedSounds].path:find("clack"), "Ball bounces audibly")
+    check(fx.tile:IsShown() and fx.tile.icon._texture == "tex" and fx.spark._alpha > 0,
+        "Impact reveals loot icon and sparks")
+    for _, delta in ipairs({ 0.5, 0.6, 0.5 }) do popup:GetScript("OnUpdate")(popup, delta) end
+    local notes = {}
+    for _, sound in ipairs(playedSounds) do
+        local note = sound.path:match("note(%d)%.ogg")
+        if note then notes[#notes + 1] = note end
+    end
+    check(table.concat(notes) == "12345", "All five contacts sound in ascending order")
+    check(not ns.MasterLoot.Spin(1, spin.names), "No overlapping spins")
+    timers[spin.duration]()
+    check(popup.playerName:GetText():find(spin.winner, 1, true) and popup.wheel._rotation == 0, "Reel lands on winner")
+    check(popup.highlight._anchor == popup.tickets[spin.ticket]
+        and popup.playerName:GetText():find("#" .. spin.ticket, 1, true), "ML sees winning number and highlighted row")
+    check(matchesClass(popup.tickets[spin.ticket].number, spin.ticket)
+        and popup.playerName:GetText():find(ns.Theme.ClassHex(session.roster[spin.winner].class) .. "#" .. spin.ticket, 1, true),
+        "Winning number retains its class color at reveal")
+    check(#givenLoot == 0 and #chatSent == before + 1 and chatSent[#chatSent].ch == "RAID", "Announce without awarding")
+    check(popup.award:IsShown() and not timers[9], "ML result awaits a decision")
+    local soundCount = #playedSounds
+    ns.Refresh()
+    check(playedSounds[soundCount].path:find("win%.ogg") and #playedSounds == soundCount,
+        "Refreshing the result never repeats the win chime")
+    popup:GetScript("OnUpdate")(popup, 0.2)
+    check(fx.wave._alpha > 0 and fx.stars[1]._alpha > 0 and fx.tile:GetWidth() > 64, "Prize bursts on landing")
+    local nextSpin = ns.MasterLoot.Spin(1, spin.names)
+    check(not fx.tile:IsShown() and fx.wave._alpha == 0 and fx.stars[1]._alpha == 0, "Reroll clears celebration")
+    check(not ns.MasterLoot.CanAwardSpin(session.items[1], spin), "Superseded result cannot award")
+    popup:Hide()
+    check(not popup:GetScript("OnUpdate"), "Closing stops the animation")
+    timers[nextSpin.duration]()
+    check(#playedSounds == soundCount, "Hidden spin does not play result effects")
+    check(#chatSent == before + 2 and not session.spinning, "Dismissing animation preserves result")
+    -- A receiving raider joins a delayed draw without echoing the ML's raid chat.
+    local previousML = session.ml
+    session.ml = "Talia Crest"
+    local remote = { names = spin.names, ticket = 2, serial = 3, duration = 19, startedAt = mockNow - 2 }
+    local line = ns.Sync.EncodeSpin(session.id, 1, remote)[1]
+    ns.Sync.OnAddonMessage(ns.Sync.PREFIX, line, "RAID", session.ml)
+    check(popup:IsShown() and session.spinning.ticket == 2, "Raid packet opens the same draw")
+    timers[remote.duration - 2]()
+    check(popup.playerName:GetText():find(remote.names[2], 1, true) and #chatSent == before + 2,
+        "Remote reveal accounts for queue delay without repeating raid chat")
+    check(not popup.award:IsShown(), "Remote raider cannot award")
+    timers[9]()
+    check(not popup:IsShown(), "Raider popup closes after the result")
+    local names = {}
+    for i = 1, 39 do names[i] = "Guest " .. i end
+    names[40] = ns.Sync.SelfName()
+    local function draw(list, serial)
+        local drawInfo = { names = list, ticket = #list, serial = serial, duration = 20, startedAt = mockNow }
+        for _, packet in ipairs(ns.Sync.EncodeSpin(session.id, 1, drawInfo)) do
+            ns.Sync.OnAddonMessage(ns.Sync.PREFIX, packet, "RAID", session.ml)
+        end
+        timers[drawInfo.duration]()
+    end
+    draw(names, 4)
+    check(popup.status:GetText():find("You won!", 1, true), "Winner sees a personal message")
+    popup:GetScript("OnUpdate")(popup, 2)
+    check(not popup:GetScript("OnUpdate") and fx.tile:GetWidth() == 64 and fx.stars[1]._alpha == 0,
+        "Burst settles and stops while winner stays visible")
+    check(popup:GetWidth() > narrowWidth and popup.tickets[40]:IsShown()
+        and popup.tickets[21].owner == names[21], "Full raid uses two columns in transmitted order")
+    check(popup.myTicket:GetText():find("#40", 1, true) and popup.highlight._anchor == popup.tickets[40],
+        "Personal ticket and winner match in the second column")
+    draw({ "Guest One", "Guest Two" }, 5)
+    check(popup:GetWidth() == narrowWidth and not popup.tickets[3]:IsShown() and not popup.tickets[40]:IsShown()
+        and popup.myTicket:GetText() == "", "Smaller spectator draw clears old rows and personal number")
+    timers[9]()
+    playedSounds = {}
+    session.ml = previousML
+    C_Timer.After = after
+end
 local poll = ns.MasterLoot.StartPoll(1, { "Aldric Vance", "Talia Crest" })
 check(poll ~= nil and ns.PromptWindow.PollFrame() and ns.PromptWindow.PollFrame():IsShown(), "StartPoll opens live Raid Poll popup")
 check(#playedSounds == 1 and playedSounds[1].path:find("poll%.mp3") ~= nil, "StartPoll plays bundled poll.mp3 voice cue")
@@ -272,7 +415,9 @@ ns.MasterLoot.ToggleVote(1, "Aldric Vance")
 local awarded = ns.MasterLoot.AwardItem(1, "Talia Crest")
 check(awarded, "AwardItem succeeded")
 check(#givenLoot == 1 and givenLoot[1].slot == 1 and givenLoot[1].ci == 2, "GiveMasterLoot called with slot 1, candidate 2 (Talia)")
-check(#chatSent == 2 and chatSent[2].ch == "RAID", "Raid chat roll + award announcements sent")
+check(#chatSent == 4 and chatSent[1].ch == "RAID" and chatSent[4].ch == "RAID"
+    and chatSent[2].msg:find("Casino Royale") and chatSent[3].msg:find("Casino Royale"),
+    "Raid chat sends one tiebreaker, two casino results and one award")
 
 local hist = ns.Store.SortedHistory(ns.Store.Guild())
 check(#hist == 1 and hist[1].winner == "Talia Crest", "Award written to guild History")
@@ -292,6 +437,15 @@ onEvent(ns.EventFrame, "LOOT_SLOT_CLEARED", 2)
 local histAfterDE = ns.Store.SortedHistory(ns.Store.Guild())
 check(#histAfterDE == 2 and histAfterDE[1].winner == "Aldric Vance" and histAfterDE[1].response == "Disenchant", "DE award recorded to #3 fallback winner on LOOT_SLOT_CLEARED")
 
+-- Mounts must still reach the picker at epic auto-DE threshold.
+ITEM_DB[99999] = { "Test Mount", "item:99999", 4, 60, 60, "Misc", "Mount", 1, "", "tex", 0, 15, 5 }
+CORPSE_SLOTS = { "item:99999" }
+g.setup.autoDeQuality = 4
+mlPrompt:Hide()
+onEvent(ns.EventFrame, "LOOT_READY")
+check(mlPrompt:IsShown() and #givenLoot == 3, "Mount bypasses epic auto-DE")
+g.setup.autoDeQuality = 3
+
 -- Reset debug check (council-only debug role cannot edit guild settings)
 ns.HandleSlash("settings")
 ns.HandleSlash("history")
@@ -309,6 +463,9 @@ check(not ns.MasterLoot.CanPlayerEditSetup(), "Debug Raider role cannot edit set
 ns.HandleSlash("test")
 check(ns.Session.active and ns.Session.active.isMock, "/dc test launches mock session")
 
+local mockItems = ns.Session.active.items
+check(mockItems[#mockItems].subTypeID == 5, "Debug loot includes a mount")
+
 -- Switch back to ML role, seed history, test guild sync, then reset cleanly
 ns.HandleSlash("debug ml")
 check(ns.MasterLoot.CanPlayerEditSetup(), "Debug ML role can edit setup")
@@ -321,6 +478,40 @@ ns.HandleSlash("debug reset")
 check(ns.Session.active == nil, "Debug reset ends mock session")
 local histAfterReset = ns.Store.SortedHistory(ns.Store.Guild())
 check(#histAfterReset == 2 and histAfterReset[1].winner == "Aldric Vance", "Debug reset clears mock history while keeping real awards")
+
+-- Exercise the winner action on a live mount with a changed selected tab.
+do
+    ns.HandleSlash("debug off")
+    local s = ns.MasterLoot.StartSession("Test", {
+        { itemID = 99999, name = "Test Mount", link = "item:99999", lootSlot = 1 },
+        { itemID = 19372, name = "Helm", lootSlot = 2 },
+    }, false)
+    local after, timers = C_Timer.After, {}
+    C_Timer.After = function(delay, fn) timers[delay] = fn end
+    local before = #givenLoot
+    local spin = ns.MasterLoot.Spin(1, { "Aldric Vance", "Talia Crest" })
+    local popup = DancouncilRoulette
+    popup.award:Click()
+    check(#givenLoot == before and not s.items[1].awardedTo, "Cannot award during spin")
+    timers[spin.duration]()
+    s.selectedIdx = 2
+    CORPSE_SLOTS[1] = "item:19372"
+    popup.award:Click()
+    check(not s.items[1].awardedTo and #givenLoot == before, "Reject replaced loot slot")
+    CORPSE_SLOTS[1] = "item:99999"
+    local candidates = GetMasterLootCandidate
+    GetMasterLootCandidate = function() end
+    popup.award:Click()
+    check(not s.items[1].awardedTo and popup:IsShown(), "Missing winner leaves award retryable")
+    GetMasterLootCandidate = candidates
+    popup.award:Click()
+    popup.award:Click()
+    check(#givenLoot == before + 1 and givenLoot[#givenLoot].ci == spin.ticket
+        and givenLoot[#givenLoot].slot == 1, "One transfer to exact winner on original slot")
+    check(s.items[1].awardedTo == spin.winner and s.items[1].awardReason == "Casino Royale"
+        and not s.items[2].awardedTo and not popup:IsShown(), "Award recorded and result dismissed")
+    C_Timer.After = after
+end
 
 print(string.format("Smoke tests: %d passed, %d failed", passed, failed))
 if failed > 0 then

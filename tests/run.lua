@@ -34,6 +34,7 @@ local function newEnv()
     loadModule("Store.lua", ns)
     loadModule("AutoPass.lua", ns)
     loadModule("Session.lua", ns)
+    loadModule("Roulette.lua", ns)
     loadModule("Sync.lua", ns)
     return ns
 end
@@ -41,6 +42,10 @@ end
 -- 1. Init helpers -----------------------------------------------------------
 do
     local ns = newEnv()
+    local oldClass = _G.UnitClass
+    _G.UnitClass = function() return "Magier", "MAGE" end
+    assertEq(ns.UnitClassToken("player"), "MAGE", "Use class token independently of client language")
+    _G.UnitClass = oldClass
     assertEq(ns.ShortName("Aldric Vance-Forever"), "Aldric Vance", "ShortName strips realm preserving Forever last name")
     assertEq(ns.ShortName("  Mira Vane  "), "Mira Vane", "ShortName trims whitespace")
     assertEq(ns.ItemIDFromLink("|cffa335ee|Hitem:19379::::::::60:::::::|h[Neltharion's Tear]|h|r"), 19379, "ItemIDFromLink parses link")
@@ -249,6 +254,27 @@ do
     assertEq(#customRes, 2, "SimulateRoll accepts custom 2-player subset across tiers")
     assertTrue(customWin == "Bram Oakhart" or customWin == "Mira Vane", "Custom subset roll chooses from picked players")
 
+    local tickets = { "Talia Crest", "Dax Ember" }
+    local spin = ns.Session.Spin(1, tickets, function(lo, hi)
+        if lo == 10 then
+            assertEq(hi, 20, "Spin duration upper bound")
+            return hi
+        end
+        assertEq(lo, 1, "Roulette starts at ticket one")
+        assertEq(hi, 2, "One ticket per selected player")
+        return hi
+    end)
+    assertEq(spin.duration, 20, "Longest spin")
+    local quick = ns.Session.Spin(1, tickets, function(lo) return lo end)
+    assertEq(quick.duration, 10, "Shortest spin")
+    assertEq(spin.winner, "Dax Ember", "No-addon player can win over vote leaders")
+    assertEq(s.items[1].rollWinner, customWin, "Casino preserves tiebreaker")
+    assertEq(s.items[1].awardedTo, nil, "Spin never awards")
+    assertEq(ns.Session.Spin(1, { tickets[1], tickets[1] }), nil, "No duplicate tickets")
+    assertEq(ns.Session.Spin(1, { tickets[1], "Aldric Vance" }), nil, "No auto-passes")
+    assertEq(ns.Session.Spin(1, { tickets[1], "Unknown" }), nil, "No non-raiders")
+    assertEq(ns.Session.Spin(1, { tickets[1] }), nil, "Need two tickets")
+
     -- Raid-wide tiebreaker poll (locked vote + hidden standings until voted or closed)
     local poll = ns.Session.StartPoll(1, nil, 30)
     assertTrue(poll ~= nil and #poll.candidates == 2, "StartPoll picks the 2 tied contenders")
@@ -276,6 +302,7 @@ do
     -- Awarding reveals blind votes to everyone
     ns.Session.MarkAwarded(1, "Talia Crest", "BiS", 1700001000)
     assertTrue(ns.Session.CanSeeVotes(1, "Aldric Vance"), "Awarded item reveals blind votes")
+    assertEq(ns.Session.Spin(1, tickets), nil, "No spins after award")
     assertTrue(ns.Session.AllAwarded(), "AllAwarded returns true when all items awarded")
 end
 
@@ -405,6 +432,33 @@ do
     peerB.Sync.OnAddonMessage(peerB.Sync.PREFIX, vtLine, "RAID", "Aldric Vance")
     assertEq(peerB.Session.active.items[1].votes["Aldric Vance"], "Talia Crest", "Vote received by peer")
 
+    local names = {}
+    for i = 1, 40 do names[i] = "Raider Longsurname" .. i end
+    local packets = peerA.Sync.EncodeSpin("raid-1", 1, { names = names, ticket = 39, serial = 1, duration = 18, startedAt = 1234 })
+    local function receive(line, sender)
+        peerB.Sync.OnAddonMessage(peerB.Sync.PREFIX, line, "RAID", sender)
+    end
+    local remote = peerB.Session.GetItem(1)
+    assertTrue(#packets > 1, "Full raid split into packets")
+    for _, line in ipairs(packets) do
+        assertTrue(#line <= 250, "Casino wire limit")
+        receive(line, "Soren Hale")
+    end
+    assertEq(remote.spin, nil, "Reject non-ML spin")
+    for i = #packets, 2, -1 do
+        receive(packets[i], "Aldric Vance")
+        receive(packets[i], "Aldric Vance")
+    end
+    assertEq(remote.spin, nil, "Incomplete draw stays hidden despite duplicate chunks")
+    receive(packets[1], "Aldric Vance")
+    local original = remote.spin
+    assertEq(original.duration, 18, "Peers receive the ML duration")
+    assertEq(original.startedAt, 1234, "Peers receive shared start time")
+    assertEq(original.winner, names[39], "Reordered raid draw resolves to ML winner")
+    assertEq(table.concat(original.names), table.concat(names), "Exact ticket order")
+    for _, line in ipairs(packets) do receive(line, "Aldric Vance") end
+    assertEq(remote.spin, original, "Ignore replayed spin")
+
     local awLine = peerA.Sync.EncodeAward("raid-1", 1, "Talia Crest", "Mega BiS", 5100)
     peerB.Sync.OnAddonMessage(peerB.Sync.PREFIX, awLine, "RAID", "Aldric Vance")
     assertEq(peerB.Session.active.items[1].awardedTo, "Talia Crest", "Award received by peer")
@@ -430,6 +484,38 @@ do
     assertEq(peerB.Session.active.items[1].responses["Talia Crest"].responseId, "minor", "RO override response received by peer")
     peerB.Sync.OnAddonMessage(peerB.Sync.PREFIX, peerA.Sync.EncodeReroll("raid-1", 1, "Talia Crest"), "RAID", "Aldric Vance")
     assertEq(peerB.Session.active.items[1].responses["Talia Crest"], nil, "RR re-choose clears response on peer")
+end
+
+-- All roster sizes must fit the supplied sector art and seat the right ticket.
+do
+    local wheel = newEnv().Roulette
+    local names = { "First" }
+    for count = 2, 40 do
+        names[count] = "Player " .. count
+        local layout = wheel.Layout({ names = names, ticket = count, serial = 3, duration = 10 + count % 11 })
+        assertTrue(layout.pockets >= 20 and layout.pockets <= 40 and layout.pockets % count == 0,
+            "Equal pockets at raid size " .. count)
+        local rotor, ball, radius, height, ticket = wheel.Sample(layout, layout.duration)
+        assertTrue(ticket == count and height == 0 and radius == 104
+            and math.abs((ball - rotor) / layout.step - layout.target) < 0.0001, "Seat ticket " .. count)
+    end
+    local layout = wheel.Layout({ names = names, ticket = 7, serial = 2, duration = 20 })
+    local seen = {}
+    for serial = 1, 3 do
+        local draw = { names = names, ticket = 7, serial = serial, duration = 20 }
+        local path = wheel.Layout(draw)
+        local _, angle = wheel.Sample(path, path.drop)
+        local _, repeated = wheel.Sample(wheel.Layout(draw), path.drop)
+        assertTrue(angle == repeated and not seen[angle], "Shared, varied ball path " .. serial)
+        seen[angle] = true
+        local _, _, _, _, result = wheel.Sample(path, path.duration)
+        assertEq(result, 7, "Bounce variation preserves selected ticket")
+    end
+    local start, release = wheel.Sample(layout, 0)
+    local rotor, ball, rim = wheel.Sample(layout, 1)
+    assertTrue(rotor < start and ball > release and rim == 136, "Ball counter-rotates around track")
+    local _, _, radius, height, ticket = wheel.Sample(layout, layout.duration - 2)
+    assertTrue(radius < rim and height > 0 and ticket ~= 7, "Ball hops past the neighboring pockets")
 end
 
 print(string.format("Unit tests: %d passed, %d failed", passed, failed))

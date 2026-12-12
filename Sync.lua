@@ -24,6 +24,7 @@ local _, ns = ...
 --   SP                 raider addon presence
 --   RP                 raider response
 --   VT                 council vote
+--   CR                 Casino Royale: session:item:serial:time:ticket:count:duration:index=name;...
 --   AW                 ML award
 --   SX                 session end
 local Sync = {}
@@ -34,6 +35,7 @@ Sync.VERSION = "2"
 Sync.BUCKETS = 16
 
 local MAX_LINE = 250
+local MAX_TICKET_NAME = 64
 local SEND_INTERVAL = 0.25
 local RETRY_INTERVAL = 1.0
 local MAX_RETRIES = 10
@@ -387,6 +389,17 @@ function Sync.EncodeRolls(sessId, idx, rollsMap)
     local head = string.format("RL:%s:%s:%d:", Sync.VERSION, ns.CleanField(sessId, 24), idx)
     local lines = {}
     Sync.Chunk(lines, head, parts, ";")
+    return lines
+end
+
+function Sync.EncodeSpin(sessId, idx, spin)
+    local lines, entries = {}, {}
+    for i, name in ipairs(spin.names) do
+        entries[i] = i .. "=" .. ns.CleanField(name, MAX_TICKET_NAME)
+    end
+    local head = string.format("CR:%s:%s:%d:%d:%d:%d:%d:%d:", Sync.VERSION,
+        ns.CleanField(sessId, 24), idx, spin.serial, spin.startedAt, spin.ticket, #entries, spin.duration)
+    Sync.Chunk(lines, head, entries, ";")
     return lines
 end
 
@@ -760,6 +773,12 @@ function Sync.BroadcastRolls(sessId, idx, rollsMap)
     end
 end
 
+function Sync.BroadcastSpin(sessId, idx, spin)
+    for _, line in ipairs(Sync.EncodeSpin(sessId, idx, spin)) do
+        sendGroup(line, true)
+    end
+end
+
 function Sync.BroadcastPollStart(sessId, idx, duration, candidates)
     sendGroup(Sync.EncodePollStart(sessId, idx, duration, candidates), true)
 end
@@ -949,6 +968,49 @@ end
 
 local incomingSessions = {} -- [sender] = staging table
 
+-- Indexed tickets let long Forever names span packets in any delivery order.
+local function receiveSpin(rest, sender)
+    local s = ns.Session.active
+    if not s or sender ~= s.ml or Sync.IsMe(sender) then return end
+    local id, idx, serial, startedAt, ticket, count, body =
+        rest:match("^([^:]+):(%d+):(%d+):(%d+):(%d+):(%d+):(.+)$")
+    if id ~= s.id then return end
+    idx, serial, ticket, count = tonumber(idx), tonumber(serial), tonumber(ticket), tonumber(count)
+    -- Original CR packets went straight from count to tickets and ran for 10s.
+    local seconds, entries = body:match("^(%d+):(.+)$")
+    local duration = tonumber(seconds) or 10
+    if duration < ns.Roulette.MIN_SECONDS or duration > ns.Roulette.MAX_SECONDS then return end
+    body = entries or body
+    local item = s.items[idx]
+    if not item or item.awardedTo or serial <= s.spinSerial then return end
+    if count < 2 or count > ns.Session.MAX_RAID or ticket < 1 or ticket > count then return end
+    local pending = s.pendingSpin
+    if not pending or serial > pending.serial then
+        pending = {
+            serial = serial, idx = idx, ticket = ticket, count = count, names = {}, received = 0,
+            duration = duration, startedAt = startedAt,
+        }
+        s.pendingSpin = pending
+    end
+    if duration ~= pending.duration or startedAt ~= pending.startedAt then return end
+    if serial ~= pending.serial or idx ~= pending.idx or count ~= pending.count or ticket ~= pending.ticket then
+        return
+    end
+    for pos, name in body:gmatch("(%d+)=([^;]+)") do
+        local i = tonumber(pos)
+        if i >= 1 and i <= count and not pending.names[i] and ns.CleanField(name, MAX_TICKET_NAME) == name then
+            pending.names[i] = name
+            pending.received = pending.received + 1
+        end
+    end
+    if pending.received ~= count then return end
+    s.pendingSpin = nil
+    local spin = ns.Session.ApplySpin(idx, serial, pending.names, ticket, duration)
+    if not spin then return end
+    spin.startedAt = tonumber(startedAt)
+    if ns.MasterLoot then ns.MasterLoot.ShowSpin(idx, spin) end
+end
+
 local function handleSessionLine(line, sender)
     local kind, ver, rest = line:match("^(%u%u):(%d+):(.*)$")
     if ver ~= Sync.VERSION then
@@ -1047,6 +1109,8 @@ local function handleSessionLine(line, sender)
             ns.Session.MarkAwarded(tonumber(idx), winner, reason, tonumber(when))
             ns.Refresh()
         end
+    elseif kind == "CR" then
+        receiveSpin(rest, cleanSender)
     elseif kind == "RL" then
         local sessId, idx, body = rest:match("^([^:]+):(%d+):(.*)$")
         if ns.Session.active and ns.Session.active.id == sessId then

@@ -163,6 +163,13 @@ function ns.ShortName(name)
     return ns.Trim((name:gsub("%-[^%-]*$", "")))
 end
 
+-- UnitClass returns a localized label first. Class colors use the second value.
+function ns.UnitClassToken(unit)
+    if not UnitClass then return end
+    local _, token = UnitClass(unit)
+    return token
+end
+
 -- Resolves a unit's full Forever name: prefers guild-roster GUID mapping
 -- (which always carries "First Last"), then saved self name for "player",
 -- then UnitName(unit) stripped of any realm suffix.

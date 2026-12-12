@@ -16,12 +16,15 @@ Init.lua
 Store.lua
 AutoPass.lua
 Session.lua
+Roulette.lua
 Sync.lua
 Debug.lua
 MasterLoot.lua
 Theme.lua
 Widgets.lua
 PromptWindow.lua
+RouletteEffects.lua
+RouletteWindow.lua
 CouncilWindow.lua
 HistoryWindow.lua
 Settings.lua

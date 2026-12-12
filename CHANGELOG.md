@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+- Unified the Council toolbar with matching glyphs for Casino Royale, Raid Poll, Tiebreaker Roll, Disenchant and Guild Bank.
+- Added Casino Royale, a synchronized raid draw with a numbered low-poly wheel, bouncing ball, SFX and an **Award to Winner** button for the Master Looter. Try the mock mount with `/dc test`.
+- Added a gold ball trail, rising chimes on the final bounces and a loot reveal in the center of the wheel.
+- Mounts skip automatic disenchant routing.
+
 ## 1.0.1 - 2026-12-11
 - Added 1-click **Tiebreaker Roll** (`1-100`, guaranteed unique rolls synced across Council) and **Raid Poll** (30s live mini bar graph popup for the whole raid, locked-in votes, blind until you vote or the poll closes).
 - Added a **contender picker popover** on both Roll and Poll so the ML can pick any 2+ responders (with tied/top contenders pre-selected).

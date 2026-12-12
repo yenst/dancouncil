@@ -17,6 +17,11 @@ W.ICONS = {
     left = ICON_BASE .. "left",
     right = ICON_BASE .. "right",
     close = ICON_BASE .. "close",
+    roulette = ICON_BASE .. "roulette",
+    poll = ICON_BASE .. "poll",
+    roll = ICON_BASE .. "roll",
+    disenchant = ICON_BASE .. "disenchant",
+    bank = ICON_BASE .. "bank",
 }
 
 local ICON_CROP = 0.07
@@ -252,6 +257,26 @@ function W.Panel(parent, styleOrBg, borderColor)
         setBorderColor(bgFrame, r, g, b, a)
     end
     return frame
+end
+
+function W.ItemTexture(itemID, fallback)
+    if fallback then
+        return fallback
+    end
+    if itemID and itemID > 0 then
+        if C_Item and C_Item.GetItemIconByID then
+            local tex = C_Item.GetItemIconByID(itemID)
+            if tex then return tex end
+        end
+        if GetItemIcon then
+            local tex = GetItemIcon(itemID)
+            if tex then return tex end
+        end
+        if itemID == 16800 then
+            return "Interface\\Icons\\INV_Boots_05"
+        end
+    end
+    return "Interface\\Icons\\INV_Misc_QuestionMark"
 end
 
 function W.IconTile(parent, size)

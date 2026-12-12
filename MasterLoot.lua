@@ -8,6 +8,8 @@ ns.MasterLoot = MasterLoot
 MasterLoot.lootOpen = false
 MasterLoot.lastBoss = ""
 MasterLoot.rosterRankIndex = nil
+local MISC_TYPE, MOUNT_SUBTYPE = 15, 5
+local SPIN_REASON = "Casino Royale"
 local rosterClasses = {}
 local pendingDE = {} -- [lootSlot] = active DE transfer awaiting LOOT_SLOT_CLEARED / fallback retry
 local deToken = 0
@@ -261,7 +263,7 @@ function MasterLoot.SuggestCandidates()
     for i = 1, n do
         local unit = inRaid and ("raid" .. i) or (i == n and "player" or ("party" .. i))
         local name = ns.UnitFullName(unit)
-        local _, cls = UnitClass and UnitClass(unit) or nil, nil
+        local cls = ns.UnitClassToken(unit)
         if name ~= "" then
             upsert(name, cls, true)
         end
@@ -298,7 +300,7 @@ function MasterLoot.ReadGroupRoster()
     local list = {}
     local n = GetNumGroupMembers and GetNumGroupMembers() or 0
     if n == 0 then
-        local _, cls = UnitClass and UnitClass("player") or nil, "WARRIOR"
+        local cls = ns.UnitClassToken("player")
         return { { name = ns.Sync.SelfName(), class = cls or "WARRIOR", hasAddon = true } }
     end
     local inRaid = IsInRaid and IsInRaid()
@@ -307,7 +309,7 @@ function MasterLoot.ReadGroupRoster()
         local unit = inRaid and ("raid" .. i) or (i == n and "player" or ("party" .. i))
         local name = ns.UnitFullName(unit)
         if name ~= "" then
-            local _, cls = UnitClass and UnitClass(unit) or nil, "PRIEST"
+            local cls = ns.UnitClassToken(unit)
             list[#list + 1] = {
                 name = name,
                 class = cls or "PRIEST",
@@ -572,6 +574,10 @@ end
 -- Auto-sends drops at or below the configured DE quality threshold through the
 -- DE priority queue on corpse open.
 local function tryAutoDE(info, bossName)
+    -- Keep mounts available for the raid even with epic auto-DE enabled.
+    if info.typeID == MISC_TYPE and info.subTypeID == MOUNT_SUBTYPE then
+        return false
+    end
     local setup = ns.Store.Setup()
     local maxQual = tonumber(setup.autoDeQuality) or 0
     if maxQual <= 0 or info.quality > maxQual then
@@ -654,7 +660,7 @@ local function processLocalRaiderItems()
         return
     end
     local me = ns.Sync.SelfName()
-    local _, myClass = UnitClass and UnitClass("player") or nil, "WARRIOR"
+    local myClass = ns.UnitClassToken("player") or "WARRIOR"
     local autoPassEnabled = (ns.db and ns.db.settings and ns.db.settings.autoPass == true)
 
     for _, item in ipairs(s.items) do
@@ -701,7 +707,7 @@ end
 function MasterLoot.OnRemoteSessionStart(st)
     st.roster = st.roster or MasterLoot.ReadGroupRoster()
     ns.Session.Start(st)
-    local _, myClass = UnitClass and UnitClass("player") or nil, "WARRIOR"
+    local myClass = ns.UnitClassToken("player") or "WARRIOR"
     ns.Sync.BroadcastPresence(st.id, myClass)
     processLocalRaiderItems()
     if ns.CouncilWindow and MasterLoot.IsPlayerCouncil() then
@@ -749,7 +755,7 @@ function MasterLoot.SubmitResponse(idx, responseId, note, autoPassed)
         return false
     end
     local me = ns.Sync.SelfName()
-    local _, myClass = UnitClass and UnitClass("player") or nil, "WARRIOR"
+    local myClass = ns.UnitClassToken("player") or "WARRIOR"
     local g1, g1i, g2, g2i = MasterLoot.ReadEquippedGear(item.equipLoc)
     local payload = {
         responseId = responseId,
@@ -778,6 +784,114 @@ function MasterLoot.ToggleVote(idx, candidate)
     return chosen
 end
 
+local function announceRoll(text)
+    local setup = ns.Store.Setup()
+    if ns.Debug and ns.Debug.IsActive() then
+        ns.Print("|cff9ad1ff[Raid Preview]|r " .. text)
+    elseif setup.announceAwards ~= false and SendChatMessage then
+        if IsInRaid and IsInRaid() then
+            SendChatMessage(text, "RAID")
+        elseif IsInGroup and IsInGroup() then
+            SendChatMessage(text, "PARTY")
+        end
+    else
+        ns.Print(text)
+    end
+end
+
+-- Casino Royale ------------------------------------------------------------
+
+-- Keep the reveal timer independent of the window so closing it cannot
+-- suppress the announcement. Remote clients never announce to the group.
+function MasterLoot.ShowSpin(idx, spin, localDraw)
+    local s = ns.Session.active
+    local item = s.items[idx]
+    s.spinning = spin
+    -- Account for the throttled packet queue on a full raid.
+    local elapsed = math.min(spin.duration, math.max(0, ns.Now() - spin.startedAt))
+    ns.RouletteWindow.Show(item, spin, elapsed)
+    ns.Refresh()
+    C_Timer.After(spin.duration - elapsed, function()
+        if ns.Session.active ~= s or s.spinning ~= spin then return end
+        s.spinning = nil
+        if item.awardedTo then return end
+        spin.revealed = true
+        local text = string.format("[Dancouncil] Casino Royale: %s wins %s (ticket %d of %d)!",
+            spin.winner, item.link or item.name, spin.ticket, #spin.names)
+        if localDraw and MasterLoot.IsMasterLooter() then
+            announceRoll(text)
+        elseif not localDraw and ns.Store.Setup().announceAwards == false then
+            ns.Print(text)
+        end
+        ns.Refresh()
+    end)
+end
+
+-- When the corpse is open, use the same loot eligibility as manual Award.
+local function canReceive(item, name)
+    if ns.Session.active.isMock or not MasterLoot.lootOpen or not item.lootSlot or not GetMasterLootCandidate then
+        return true
+    end
+    return findMLCandidateIndex(item.lootSlot, name) ~= nil
+end
+
+-- Bind the click to the revealed draw, even if the ML switches item tabs.
+function MasterLoot.CanAwardSpin(item, spin)
+    local s = ns.Session.active
+    return s and item and spin and spin.revealed and s.items[item.idx] == item
+        and item.spin == spin and not item.awardedTo and s.ml == ns.Sync.SelfName()
+        and MasterLoot.IsMasterLooter()
+end
+
+function MasterLoot.AwardSpin(item, spin)
+    if not MasterLoot.CanAwardSpin(item, spin) then return false end
+    local slot = item.lootSlot
+    if slot and not ns.Session.active.isMock then
+        local link = MasterLoot.lootOpen and GetLootSlotLink and GetLootSlotLink(slot)
+        if ns.ItemIDFromLink(link) ~= item.itemID then
+            ns.Print("Reopen the original loot window before awarding this drop.")
+            return false
+        end
+    end
+    return MasterLoot.AwardItem(item.idx, spin.winner, SPIN_REASON)
+end
+
+function MasterLoot.RouletteRows(idx)
+    local item = ns.Session.GetItem(idx)
+    local rows = {}
+    for _, row in ipairs(ns.Session.RouletteRows(idx)) do
+        if canReceive(item, row.name) then
+            rows[#rows + 1] = row
+        end
+    end
+    return rows
+end
+
+function MasterLoot.Spin(idx, chosen)
+    local s = ns.Session.active
+    if not s or not MasterLoot.IsMasterLooter() or s.ml ~= ns.Sync.SelfName() then return end
+    if s.spinning then
+        ns.Print("Wait for the current spin to finish.")
+        return
+    end
+    local item = s.items[idx]
+    if not item or item.awardedTo then return end
+    for _, name in ipairs(chosen) do
+        if not canReceive(item, name) then
+            ns.Print(name .. " cannot receive this drop. Review the list again.")
+            return
+        end
+    end
+    local spin = ns.Session.Spin(idx, chosen)
+    if not spin then
+        ns.Print("Check the raid list again and select at least two eligible players.")
+        return
+    end
+    ns.Sync.BroadcastSpin(s.id, idx, spin)
+    MasterLoot.ShowSpin(idx, spin, true)
+    return spin
+end
+
 -- Simulates a 1-100 tiebreaker roll for chosen candidates (or smart default),
 -- syncs results to council, and optionally announces the roll in Raid chat.
 function MasterLoot.SimulateRoll(idx, candidates)
@@ -800,18 +914,7 @@ function MasterLoot.SimulateRoll(idx, candidates)
     local text = string.format("[Dancouncil] Roll for %s: %s -> %s wins!",
         item.link or item.name, table.concat(parts, ", "), winnerOrErr)
 
-    local setup = ns.Store.Setup()
-    if ns.Debug and ns.Debug.IsActive() then
-        ns.Print("|cff9ad1ff[Raid Preview]|r " .. text)
-    elseif setup.announceAwards ~= false and SendChatMessage then
-        if IsInRaid and IsInRaid() then
-            SendChatMessage(text, "RAID")
-        elseif IsInGroup and IsInGroup() then
-            SendChatMessage(text, "PARTY")
-        end
-    else
-        ns.Print(text)
-    end
+    announceRoll(text)
     ns.Refresh()
     return results, winnerOrErr
 end
@@ -1011,6 +1114,12 @@ function MasterLoot.AwardItem(idx, winner, reasonOverride)
         end
     end
 
+    -- A live winner may have gone offline since the ball landed. Keep the
+    -- result open for a retry instead of recording a manual transfer.
+    if reasonOverride == SPIN_REASON and item.lootSlot and not s.isMock and not handedOut then
+        ns.Print(cleanWinner .. " cannot receive this drop right now.")
+        return false
+    end
     local when = ns.Now()
     ns.Session.MarkAwarded(idx, cleanWinner, reasonLabel, when)
     ns.Sync.BroadcastAward(s.id, idx, cleanWinner, reasonLabel, when)

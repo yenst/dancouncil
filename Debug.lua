@@ -76,6 +76,17 @@ local MOCK_BOSS_LOOT = {
         equipLoc = "INVTYPE_2HWEAPON",
         texture = "Interface\\Icons\\INV_Sword_50",
     },
+    {
+        itemID = 19872,
+        name = "Swift Razzashi Raptor",
+        link = "|cffa335ee|Hitem:19872::::::::60:::::::|h[Swift Razzashi Raptor]|h|r",
+        quality = 4,
+        ilvl = 60,
+        typeID = 15,
+        subTypeID = 5,
+        equipLoc = "",
+        texture = "Interface\\Icons\\Ability_Mount_Raptor",
+    },
 }
 
 local MOCK_NOTES = {
@@ -141,7 +152,7 @@ end
 
 function Debug.BuildMockRoster()
     local me = ns.Sync.SelfName()
-    local _, myClass = UnitClass and UnitClass("player") or nil, "WARRIOR"
+    local myClass = ns.UnitClassToken("player") or "WARRIOR"
     local roster = {
         { name = me, class = myClass or "WARRIOR", hasAddon = true },
     }

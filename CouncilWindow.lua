@@ -14,15 +14,10 @@ local PAD = 12
 local SIDE_TAB_SIZE = 34
 local SIDE_TAB_GAP = 4
 local MAX_SIDE_TABS = 10
-local ACTION_ICON_SIZE = 26
+local ACTION_BUTTON_SIZE = 26
+local ACTION_GLYPH_SIZE = 18
 local CAND_ROW_H = 28
 local MAX_CAND_ROWS = 11
-
--- Verified WoW Forever in-game action icons
-local ICON_ROLL = "Interface\\Buttons\\UI-GroupLoot-Dice-Up"
-local ICON_DE = "Interface\\Buttons\\UI-GroupLoot-DE-Up"
-local ICON_BANK = "Interface\\Buttons\\UI-GroupLoot-Coin-Up"
-local ICON_POLL = "Interface\\Icons\\INV_Misc_GroupLooking"
 
 local win
 local lootSideTabs = {}
@@ -33,7 +28,7 @@ local itemHeader = {}
 local activeBody
 local emptyState
 
--- Contender picker popover (shared by Roll and Poll buttons)
+-- Contender picker popover (shared by Roll, Poll and Casino Royale)
 local PICKER_W = 248
 local PICKER_ROW_H = 24
 local MAX_PICKER_ROWS = 8
@@ -42,7 +37,10 @@ local pickerRows = {}
 local pickerResponders = {}
 local pickerChecked = {}
 local pickerOffset = 0
-local pickerMode = "roll" -- "roll" | "poll"
+local PICKER_TITLES = { roll = "Roll Contenders", poll = "Poll Contenders", roulette = "Casino Royale" }
+local PICKER_VERBS = { roll = "Roll", poll = "Start Poll", roulette = "Spin" }
+local pickerMode = "roll"
+local pickerItem
 local pickerTitle
 local pickerGoBtn
 
@@ -73,26 +71,6 @@ local function showLinkTooltip(owner, linkOrID, fallbackName, anchor)
         GameTooltip:SetText(fallbackName or "Item", 1, 1, 1)
     end
     GameTooltip:Show()
-end
-
-local function itemTexture(itemID, fallback)
-    if fallback then
-        return fallback
-    end
-    if itemID and itemID > 0 then
-        if C_Item and C_Item.GetItemIconByID then
-            local tex = C_Item.GetItemIconByID(itemID)
-            if tex then return tex end
-        end
-        if GetItemIcon then
-            local tex = GetItemIcon(itemID)
-            if tex then return tex end
-        end
-        if itemID == 16800 then
-            return "Interface\\Icons\\INV_Boots_05"
-        end
-    end
-    return "Interface\\Icons\\INV_Misc_QuestionMark"
 end
 
 -- Candidate rows ------------------------------------------------------------
@@ -215,7 +193,14 @@ local function refreshPicker()
     if pickerOffset > maxOff then
         pickerOffset = maxOff
     end
-    pickerTitle:SetText(pickerMode == "poll" and "Poll Contenders" or "Roll Contenders")
+    pickerTitle:SetText(PICKER_TITLES[pickerMode])
+    local chosen = countPickerChecked()
+    local prefixes = {}
+    if pickerMode == "roulette" then
+        for ticket, name in ipairs(chosen) do
+            prefixes[name] = ticket .. "  "
+        end
+    end
 
     for i = 1, MAX_PICKER_ROWS do
         local r = pickerResponders[pickerOffset + i]
@@ -224,7 +209,7 @@ local function refreshPicker()
             row.candName = r.name
             row.check:SetColorTexture(Theme.accent[1], Theme.accent[2], Theme.accent[3], 1)
             row.check:SetShown(pickerChecked[r.name] == true)
-            row.name:SetText(Theme.ClassHex(r.class) .. r.name .. "|r")
+            row.name:SetText(Theme.ClassHex(r.class) .. (prefixes[r.name] or "") .. r.name .. "|r")
             row.resp:SetText("|cff" .. ns.ColorToHex(r.color) .. (r.label or "") .. "|r")
             row:Show()
         else
@@ -233,8 +218,7 @@ local function refreshPicker()
         end
     end
 
-    local chosen = countPickerChecked()
-    local verb = (pickerMode == "poll") and "Start Poll" or "Roll"
+    local verb = PICKER_VERBS[pickerMode]
     pickerGoBtn:SetLabel(verb .. " (" .. #chosen .. ")")
     pickerGoBtn:SetDisabled(#chosen < 2)
     pickerMenu:SetHeight(28 + math.max(1, shown) * PICKER_ROW_H + 34)
@@ -310,10 +294,12 @@ local function ensurePickerMenu()
         local s = ns.Session.active
         local chosen = countPickerChecked()
         pickerMenu:Hide()
-        if not s or #chosen < 2 then
+        if not s or pickerItem ~= s.items[s.selectedIdx] or #chosen < 2 then
             return
         end
-        if pickerMode == "poll" then
+        if pickerMode == "roulette" then
+            ns.MasterLoot.Spin(s.selectedIdx, chosen)
+        elseif pickerMode == "poll" then
             ns.MasterLoot.StartPoll(s.selectedIdx, chosen)
         else
             ns.MasterLoot.SimulateRoll(s.selectedIdx, chosen)
@@ -330,9 +316,11 @@ local function openContenderPicker(mode, anchorBtn)
     if not s then
         return
     end
-    local responders = ns.Session.AllResponders(s.selectedIdx)
+    local list = ns.Session.AllResponders
+    if mode == "roulette" then list = ns.MasterLoot.RouletteRows end
+    local responders = list(s.selectedIdx)
     if #responders < 2 then
-        ns.Print("Need at least 2 responders to " .. mode .. ".")
+        ns.Print("Select an item with at least two eligible players.")
         return
     end
     ensurePickerMenu()
@@ -340,14 +328,20 @@ local function openContenderPicker(mode, anchorBtn)
         pickerMenu:Hide()
         return
     end
+    pickerItem = s.items[s.selectedIdx]
     pickerMode = mode
     pickerResponders = responders
     pickerChecked = {}
     pickerOffset = 0
 
-    -- Pre-check the smart tiebreaker / top-tier contenders by default.
-    for _, name in ipairs(ns.Session.PickRollCandidates(s.selectedIdx)) do
-        pickerChecked[name] = true
+    if mode == "roulette" then
+        for _, row in ipairs(responders) do
+            pickerChecked[row.name] = true
+        end
+    else
+        for _, name in ipairs(ns.Session.PickRollCandidates(s.selectedIdx)) do
+            pickerChecked[name] = true
+        end
     end
 
     pickerMenu:ClearAllPoints()
@@ -503,6 +497,10 @@ end
 
 -- Window construction -------------------------------------------------------
 
+local function actionButton(bar, icon, onClick)
+    return W.GlyphButton(bar, icon, nil, ACTION_BUTTON_SIZE, ACTION_BUTTON_SIZE, onClick, ACTION_GLYPH_SIZE)
+end
+
 local function buildWindow()
     if win then
         win:HookScript("OnHide", function()
@@ -585,50 +583,55 @@ local function buildWindow()
         tip:AddLine("Closes the active loot session for the raid.", 0.75, 0.75, 0.75, true)
     end)
 
-    itemHeader.bankBtn = W.IconButton(bar, ACTION_ICON_SIZE, function()
+    itemHeader.bankBtn = actionButton(bar, W.ICONS.bank, function()
         local s = ns.Session.active
         if s then
             ns.MasterLoot.AwardItem(s.selectedIdx, "Guild Bank", "Bank")
         end
-    end, { noCrop = true, pad = 2 })
-    itemHeader.bankBtn:SetIcon(ICON_BANK)
+    end)
     itemHeader.bankBtn:SetPoint("RIGHT", itemHeader.endBtn, "LEFT", -10, 0)
     W.Tooltip(itemHeader.bankBtn, function(tip)
         tip:SetText("Guild Bank", 1, 1, 1)
         tip:AddLine("Award item to Guild Bank.", 0.75, 0.75, 0.75, true)
     end)
 
-    itemHeader.deBtn = W.IconButton(bar, ACTION_ICON_SIZE, function()
+    itemHeader.deBtn = actionButton(bar, W.ICONS.disenchant, function()
         local s = ns.Session.active
         if s then
             ns.MasterLoot.AwardItem(s.selectedIdx, "Disenchant", "Disenchant")
         end
-    end, { noCrop = true, pad = 2 })
-    itemHeader.deBtn:SetIcon(ICON_DE)
+    end)
     itemHeader.deBtn:SetPoint("RIGHT", itemHeader.bankBtn, "LEFT", -4, 0)
     W.Tooltip(itemHeader.deBtn, function(tip)
         tip:SetText("Disenchant", 1, 1, 1)
         tip:AddLine("Send item to your DE priority queue (or yourself if empty).", 0.75, 0.75, 0.75, true)
     end)
 
-    itemHeader.rollBtn = W.IconButton(bar, ACTION_ICON_SIZE, function(self)
+    itemHeader.rollBtn = actionButton(bar, W.ICONS.roll, function(self)
         openContenderPicker("roll", self)
-    end, { noCrop = true, pad = 2 })
-    itemHeader.rollBtn:SetIcon(ICON_ROLL)
+    end)
     itemHeader.rollBtn:SetPoint("RIGHT", itemHeader.deBtn, "LEFT", -4, 0)
     W.Tooltip(itemHeader.rollBtn, function(tip)
         tip:SetText("Tiebreaker Roll (1-100)", 1, 1, 1)
         tip:AddLine("Pick any 2+ responders to roll off (tied/top contenders pre-selected).", 0.75, 0.75, 0.75, true)
     end)
 
-    itemHeader.pollBtn = W.IconButton(bar, ACTION_ICON_SIZE, function(self)
+    itemHeader.pollBtn = actionButton(bar, W.ICONS.poll, function(self)
         openContenderPicker("poll", self)
-    end, { pad = 3 })
-    itemHeader.pollBtn:SetIcon(ICON_POLL)
+    end)
     itemHeader.pollBtn:SetPoint("RIGHT", itemHeader.rollBtn, "LEFT", -4, 0)
     W.Tooltip(itemHeader.pollBtn, function(tip)
         tip:SetText("Raid Poll", 1, 1, 1)
         tip:AddLine("Pick any 2+ responders for a live raid-wide vote bar graph.", 0.75, 0.75, 0.75, true)
+    end)
+
+    itemHeader.wheelBtn = actionButton(bar, W.ICONS.roulette, function(self)
+        openContenderPicker("roulette", self)
+    end)
+    itemHeader.wheelBtn:SetPoint("RIGHT", itemHeader.pollBtn, "LEFT", -4, 0)
+    W.Tooltip(itemHeader.wheelBtn, function(tip)
+        tip:SetText("Casino Royale", 1, 1, 1)
+        tip:AddLine("One ticket per checked raider. Passes are excluded. Review the list, spin, then award manually.", 0.75, 0.75, 0.75, true)
     end)
 
     -- Column headers
@@ -734,7 +737,7 @@ local function refreshSideTabs()
             if item then
                 tab.itemIdx = i
                 tab.item = item
-                tab:SetIcon(itemTexture(item.itemID, item.texture))
+                tab:SetIcon(W.ItemTexture(item.itemID, item.texture))
                 tab:SetQuality(item.quality)
                 tab:SetAwarded(item.awardedTo ~= nil)
                 tab:SetSelected(s.selectedIdx == i)
@@ -781,17 +784,24 @@ function CouncilWindow.Refresh()
     end
     local cur = s.items[s.selectedIdx]
     itemHeader.item = cur
-    itemHeader.tile.icon:SetTexture(itemTexture(cur.itemID, cur.texture))
+    itemHeader.tile.icon:SetTexture(W.ItemTexture(cur.itemID, cur.texture))
     itemHeader.tile:SetQuality(cur.quality)
     itemHeader.name:SetText(Theme.QualityHex(cur.quality) .. (cur.name or "Item") .. "|r")
 
     local status = cur.awardedTo
         and (Theme.Hex(Theme.good) .. "Awarded to " .. cur.awardedTo .. " (" .. (cur.awardReason or "") .. ")|r")
         or (s.boss .. (s.blindVoting and "  ·  Blind Voting" or ""))
+    if cur.spin and not cur.awardedTo then
+        status = "Casino Royale  ·  Spinning..."
+        if cur.spin.revealed then
+            status = Theme.Hex(Theme.accent) .. "Casino Royale  ·  " .. cur.spin.winner .. "|r"
+        end
+    end
     itemHeader.meta:SetText(status)
 
     local isML = ns.MasterLoot.IsMasterLooter()
     local isCouncil = ns.MasterLoot.IsPlayerCouncil()
+    itemHeader.wheelBtn:SetShown(isML and not cur.awardedTo)
     itemHeader.pollBtn:SetShown(isML and not cur.awardedTo)
     itemHeader.rollBtn:SetShown(isML and not cur.awardedTo)
     itemHeader.deBtn:SetShown(isML and not cur.awardedTo)
@@ -833,7 +843,7 @@ function CouncilWindow.Refresh()
                 local gLink = gears[g]
                 if gLink then
                     btn.link = gLink
-                    btn.tile.icon:SetTexture(itemTexture(ns.ItemIDFromLink(gLink)))
+                    btn.tile.icon:SetTexture(W.ItemTexture(ns.ItemIDFromLink(gLink)))
                     btn:Show()
                 else
                     btn.link = nil

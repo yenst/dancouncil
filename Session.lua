@@ -6,6 +6,7 @@ local Session = {}
 ns.Session = Session
 
 Session.active = nil
+Session.MAX_RAID = 40
 
 local function buildResponseOrder(responses)
     local order = {}
@@ -73,6 +74,7 @@ function Session.Start(opts)
         roster = roster,
         items = items,
         selectedIdx = 1,
+        spinSerial = 0,
         isMock = opts.isMock == true,
     }
     return Session.active
@@ -398,6 +400,55 @@ function Session.AllResponders(idx)
         return a.name:lower() < b.name:lower()
     end)
     return out
+end
+
+-- Casino Royale ------------------------------------------------------------
+
+-- Keep waiting and addon-free players eligible, even without any votes.
+function Session.RouletteRows(idx)
+    local item = Session.GetItem(idx)
+    local rows = {}
+    if not item or item.awardedTo then return rows end
+    for _, row in ipairs(Session.AllResponders(idx)) do
+        local response = item.responses[row.name]
+        if Session.active.roster[row.name] and (not response or response.responseId ~= ns.Store.PASS_ID) then
+            rows[#rows + 1] = row
+        end
+    end
+    return rows
+end
+
+-- The ordered names and winning index drive the same animation on every peer.
+function Session.ApplySpin(idx, serial, names, ticket, duration)
+    if not duration or duration < ns.Roulette.MIN_SECONDS or duration > ns.Roulette.MAX_SECONDS then return end
+    local s = Session.active
+    local item = Session.GetItem(idx)
+    if not item or item.awardedTo or serial <= s.spinSerial then return end
+    if #names < 2 or #names > Session.MAX_RAID or not names[ticket] then return end
+    s.spinSerial = serial
+    item.spin = {
+        serial = serial, names = names, ticket = ticket, winner = names[ticket], duration = duration,
+        startedAt = ns.Now(),
+    }
+    return item.spin
+end
+
+function Session.Spin(idx, chosen, rng)
+    local eligible, names = {}, {}
+    for _, row in ipairs(Session.RouletteRows(idx)) do
+        eligible[row.name] = true
+    end
+    for _, name in ipairs(chosen) do
+        -- A late Pass must not silently change the odds the ML confirmed.
+        if not eligible[name] then return end
+        eligible[name] = nil
+        names[#names + 1] = name
+    end
+    if #names < 2 or #names > Session.MAX_RAID then return end
+    local random = rng or math.random
+    local ticket = random(1, #names)
+    local duration = random(ns.Roulette.MIN_SECONDS, ns.Roulette.MAX_SECONDS)
+    return Session.ApplySpin(idx, Session.active.spinSerial + 1, names, ticket, duration)
 end
 
 -- Runs a 1-100 tiebreaker roll with unique values so the tie actually breaks.
