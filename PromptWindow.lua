@@ -230,6 +230,29 @@ local function currentRemaining()
     return rem, limit
 end
 
+-- Bars are reused when a response removes a drop. Read the current item at
+-- click time so the Dressing Room always previews the visible item.
+local function bindLootItem(button, bar)
+    button:SetScript("OnEnter", function(self)
+        if bar.item then showItemTooltip(self, bar.item) end
+    end)
+    button:SetScript("OnLeave", function()
+        if GameTooltip then GameTooltip:Hide() end
+    end)
+    button:SetScript("OnClick", function()
+        if not bar.item then return end
+        local link = ns.ResolveItemLink(bar.item)
+        if not link then return end
+        if HandleModifiedItemClick then
+            HandleModifiedItemClick(link)
+        elseif IsModifiedClick and IsModifiedClick("DRESSUP") and DressUpItemLink then
+            DressUpItemLink(link)
+        elseif IsModifiedClick and IsModifiedClick("CHATLINK") and ChatEdit_InsertLink then
+            ChatEdit_InsertLink(link)
+        end
+    end)
+end
+
 local function buildLootBar(parent)
     local bar = W.Panel(parent, { 0.06, 0.06, 0.07, 0.96 }, Theme.border)
     bar:SetWidth(BAR_WIDTH)
@@ -247,17 +270,7 @@ local function buildLootBar(parent)
     iconBtn:SetPoint("TOPLEFT", 8, -4)
     bar.tile = W.IconTile(iconBtn, 28)
     bar.tile:SetAllPoints()
-    iconBtn:SetScript("OnEnter", function(self)
-        if bar.item then showItemTooltip(self, bar.item) end
-    end)
-    iconBtn:SetScript("OnLeave", function()
-        if GameTooltip then GameTooltip:Hide() end
-    end)
-    iconBtn:SetScript("OnClick", function()
-        if bar.item and bar.item.link and IsModifiedClick and IsModifiedClick("CHATLINK") and ChatEdit_InsertLink then
-            ChatEdit_InsertLink(bar.item.link)
-        end
-    end)
+    bindLootItem(iconBtn, bar)
 
     -- Clickable/hoverable item name (single inline row)
     local nameBtn = CreateFrame("Button", nil, bar)
@@ -266,17 +279,7 @@ local function buildLootBar(parent)
     bar.name = W.Text(nameBtn, 12, Theme.text)
     bar.name:SetPoint("LEFT", 0, 0)
     bar.name:SetPoint("RIGHT", 0, 0)
-    nameBtn:SetScript("OnEnter", function(self)
-        if bar.item then showItemTooltip(self, bar.item) end
-    end)
-    nameBtn:SetScript("OnLeave", function()
-        if GameTooltip then GameTooltip:Hide() end
-    end)
-    nameBtn:SetScript("OnClick", function()
-        if bar.item and bar.item.link and IsModifiedClick and IsModifiedClick("CHATLINK") and ChatEdit_InsertLink then
-            ChatEdit_InsertLink(bar.item.link)
-        end
-    end)
+    bindLootItem(nameBtn, bar)
 
     -- Optional note toggle button on far right
     bar.noteToggle = W.Button(bar, "Note", 42, 22, function()

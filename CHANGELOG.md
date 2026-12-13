@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.6 - 2026-12-13
+- The Master Looter now links selected drops in raid chat when a live council session starts. The guild's **Raid Announcements** setting controls these links, rolls and awards.
+- Raiders can Ctrl-click an item icon or name to preview it in the Dressing Room. Shift-click still inserts the item link in chat.
+- Automatic disenchant transfers no longer create history entries. History and CSV exports hide older Auto-DE records and keep manual disenchant awards.
+
 ## 1.0.5 - 2026-12-13
 - Fixed the last player's Vote and Award buttons overlapping History and Settings. The council window shows ten full rows and scrolls through the rest of the raid.
 - Fixed missed Start Council prompts when loot data arrives late, boss details are restricted, or an earlier session shares a drop with the new boss. A standard WoW confirmation appears if the custom picker fails.

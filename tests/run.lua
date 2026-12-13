@@ -166,7 +166,14 @@ do
     assertEq(#ns.Store.SortedHistory(g, "talia"), 1, "Search filters by winner")
     assertEq(#ns.Store.SortedHistory(g, "vael"), 1, "Search filters by boss")
 
+    local legacy = ns.Sync.DecodeHistoryEntry(ns.Sync.EncodeHistoryEntry({
+        id = "old-de", itemName = "Old Shard", response = "Disenchant", note = "Auto-DE",
+    }))
+    ns.Store.AddHistoryEntry(g, legacy)
+    assertEq(#ns.Store.SortedHistory(g, "Old Shard"), 0, "Older clients' automatic DE transfers stay hidden")
+    assertTrue(g.history["old-de"] and not g.tombstones["old-de"], "Filtering does not delete shared records")
     local csv = ns.Store.ToCSV(ns.Store.SortedHistory(g))
+    assertTrue(not csv:find("Old Shard", 1, true), "Auto-DE is excluded from history exports")
     assertTrue(csv:find("Neltharion's Tear", 1, true) ~= nil, "CSV includes item name")
     assertTrue(csv:find("Date,Boss,Item,ItemID,Winner", 1, true) ~= nil, "CSV has header")
 
@@ -205,6 +212,22 @@ do
     assertTrue(not ns.AutoPass.ShouldPass(ring, "MAGE", true), "Ring never auto-passed")
     assertTrue(not ns.AutoPass.ShouldPass(cloak, "WARRIOR", true), "Cloak never auto-passed")
     assertTrue(not ns.AutoPass.ShouldPass(plate, "MAGE", false), "Disabled auto-pass never passes")
+end
+
+-- Session announcements -----------------------------------------------------
+do
+    local ns = newEnv()
+    local a = "|cffa335ee|Hitem:278519::::::::60:::::::|h[Votive Ring]|h|r"
+    local b = "|cffa335ee|Hitem:278207::::::::60:::::::|h[Ironoak Breastplate]|h|r"
+    local items = { { link = a }, { link = b }, { link = a }, { link = b } }
+    local lines = ns.Session.LootChatLines(items)
+    assertEq(#lines, 2, "Split a full chat line before the next hyperlink")
+    assertEq(lines[1], "[Dancouncil] " .. a .. " " .. b .. " " .. a, "Keep drop order and duplicate items")
+    assertEq(lines[2], "[Dancouncil] " .. b, "Continuation retains the complete link")
+    assertTrue(#lines[1] <= 255 and #lines[2] <= 255, "Chat lines fit the byte limit")
+    assertEq(#ns.Session.LootChatLines({}), 0, "No message without loot")
+    local fallback = ns.Session.LootChatLines({ { link = "item:42", name = "Uncached item" } })
+    assertEq(fallback[1], "[Dancouncil] Uncached item", "Never post a bare item string")
 end
 
 -- 4. Session & Blind Voting -------------------------------------------------

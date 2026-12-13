@@ -484,7 +484,10 @@ function Store.SortedHistory(guildData, query)
             or (e.winner and e.winner:lower():find(q, 1, true))
             or (e.response and e.response:lower():find(q, 1, true))
             or (e.boss and e.boss:lower():find(q, 1, true))
-        if matched then
+        -- Older clients tagged automatic transfers in the note. Keep the
+        -- shared sync state intact while excluding them from history and CSV.
+        local autoDE = e.response == "Disenchant" and e.note == "Auto-DE"
+        if matched and not autoDE then
             out[#out + 1] = e
         end
     end

@@ -7,6 +7,8 @@ ns.Session = Session
 
 Session.active = nil
 Session.MAX_RAID = 40
+local RAID_CHAT_BYTES = 255
+local LOOT_PREFIX = "[Dancouncil] "
 
 local function buildResponseOrder(responses)
     local order = {}
@@ -82,6 +84,34 @@ end
 
 function Session.End()
     Session.active = nil
+end
+
+local function chatItem(item)
+    local link = ns.ResolveItemLink(item)
+    if link and #link <= RAID_CHAT_BYTES and link:find("|Hitem:", 1, true) then return link end
+    if item.name and item.name ~= "" and #item.name <= RAID_CHAT_BYTES then return item.name end
+    return "Item " .. tostring(item.itemID)
+end
+
+-- Pack selected drops in order. Never cut a hyperlink across messages.
+function Session.LootChatLines(items)
+    local lines, line = {}, ""
+    for _, item in ipairs(items) do
+        local link = chatItem(item)
+        if #line > 0 and #line + 1 + #link > RAID_CHAT_BYTES then
+            lines[#lines + 1] = line
+            line = ""
+        end
+        if #line > 0 then
+            line = line .. " " .. link
+        elseif #LOOT_PREFIX + #link <= RAID_CHAT_BYTES then
+            line = LOOT_PREFIX .. link
+        else
+            line = link
+        end
+    end
+    if #line > 0 then lines[#lines + 1] = line end
+    return lines
 end
 
 function Session.GetItem(idx)

@@ -4,7 +4,7 @@ local ADDON, ns = ...
 -- WoW Forever name & item helpers. Free of UI dependencies.
 ns.name = ADDON
 ns.TITLE = "Dancouncil"
-ns.VERSION = "1.0.5"
+ns.VERSION = "1.0.6"
 ns.ICON = "Interface\\AddOns\\Dancouncil\\Media\\icon"
 
 local listeners = {}
@@ -213,6 +213,18 @@ function ns.ItemNameFromLink(link)
         return "Unknown Item"
     end
     return link:match("%[(.-)%]") or link
+end
+
+-- A remote drop may arrive as "item:ID" before the client's cache is ready.
+-- Recheck on use, keeping any full link (including its variant) intact.
+function ns.ResolveItemLink(item)
+    if item.link and item.link:find("|Hitem:", 1, true) then return item.link end
+    local lookup = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+    if lookup and item.itemID and item.itemID > 0 then
+        local _, link = lookup(item.itemID)
+        if link then return link end
+    end
+    return item.link
 end
 
 -- /dc add accepts one item. Keep the complete chat link since a lookup by

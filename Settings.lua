@@ -655,7 +655,7 @@ local function buildBottomSections(parent, y)
         end)
     blindCb:SetPoint("TOPLEFT", parent, "TOPLEFT", leftX, y)
 
-    local annCb = W.Toggle(parent, "Announce Awards in Raid (guild)",
+    local annCb = W.Toggle(parent, "Raid Announcements (guild)",
         function() return ns.Store.Setup().announceAwards ~= false end,
         function(v)
             if not ns.MasterLoot.CanPlayerEditSetup() then return end
@@ -666,6 +666,10 @@ local function buildBottomSections(parent, y)
             end
         end)
     annCb:SetPoint("TOPLEFT", parent, "TOPLEFT", leftX, y - 24)
+    W.Tooltip(annCb, function(tip)
+        tip:SetText("Raid Announcements")
+        tip:AddLine("Post session item links, rolls and awards in raid chat.")
+    end)
 
     local passCb = W.Toggle(parent, "Auto-Pass Unusable Gear",
         function() return ns.db and ns.db.settings and ns.db.settings.autoPass == true end,

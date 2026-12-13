@@ -362,7 +362,7 @@ do
         local prompt = ns.PromptWindow.MLFrame()
         return not prompt or not prompt:IsShown()
     end
-    local drops = { { itemID = 19379, name = "Test drop" } }
+    local drops = { { itemID = 19379, name = "Test drop" }, { itemID = 19372, name = "Test helm" } }
     local remote = { id = "gate-test", ml = "Talia Crest", items = drops }
     IsInRaid = function() return false end
     IsInGroup = function() return false end
@@ -391,6 +391,34 @@ do
     check(noStartPrompt(), "Ordinary raiders do not get the Start Council prompt")
     ns.MasterLoot.OnRemoteSessionStart(remote)
     check(ns.Session.active and ns.PromptWindow.RaiderFrame():IsShown(), "Raiders can respond to the raid ML")
+    check(#chatSent == 0, "Raiders do not re-announce the session")
+    local icon, name
+    for _, button in ipairs(buttons) do
+        local bar = button._parent
+        if bar and bar._parent == ns.PromptWindow.RaiderFrame() and bar.item == ns.Session.GetItem(1) then
+            if bar.tile._parent == button then icon = button end
+            if button._labels and button._labels[1] == bar.name then name = button end
+        end
+    end
+    local native, preview, inserted, modifier
+    HandleModifiedItemClick = function(link) native = link end
+    icon:Click()
+    check(native == ITEM_DB[19379][2], "Icon forwards a resolved item link to WoW's modified-click handler")
+    HandleModifiedItemClick = nil
+    IsModifiedClick = function(action) return action == modifier end
+    DressUpItemLink = function(link) preview = link end
+    ChatEdit_InsertLink = function(link) inserted = link end
+    modifier = "DRESSUP"
+    name:Click()
+    check(preview == ITEM_DB[19379][2] and not next(ns.Session.GetItem(1).responses),
+        "Ctrl-clicking the item name previews without submitting a response")
+    ns.MasterLoot.SubmitResponse(1, "pass")
+    icon:Click()
+    check(preview == ITEM_DB[19372][2], "Reused icon previews the next pending item")
+    modifier = "CHATLINK"
+    name:Click()
+    check(inserted == ITEM_DB[19372][2], "Shift-click still inserts the item in chat")
+    IsModifiedClick, DressUpItemLink, ChatEdit_InsertLink = nil, nil, nil
     ns.Session.End()
     ns.PromptWindow.HideAll()
 
@@ -452,8 +480,13 @@ do
     check(prompt:IsShown() and not ns.Session.active, "Linked item waits for Start Council")
     clickPromptButton("Skip")
     check(not prompt:IsShown() and not ns.Session.active, "Skip cancels a manual start")
+    check(#chatSent == 0, "Previewing or skipping a session sends no raid links")
     SlashCmdList.DANCOUNCIL("add " .. link)
+    C_ChatInfo.SendChatMessage = SendChatMessage
     clickPromptButton("Start Council (1)")
+    C_ChatInfo.SendChatMessage = nil
+    check(#chatSent == 1 and chatSent[1].ch == "RAID" and chatSent[1].msg:find(link, 1, true),
+        "Starting a manual session posts its exact linked variant")
     local s = ns.Session.active
     check(s and not s.isMock and #s.items == 1 and not prompt:IsShown(), "Confirm starts a live single-item session")
     local item = s.items[1]
@@ -461,6 +494,14 @@ do
         "Manual start preserves the exact linked item and multi-word name")
     onEvent(ns.EventFrame, "LOOT_READY")
     check(not item.lootSlot, "Opening a corpse with the same drop cannot claim a manually added item")
+    ns.Session.End()
+    ns.PromptWindow.HideAll()
+    C_ChatInfo.SendChatMessage = function() error("chat unavailable") end
+    ns.HandleSlash("add 19372")
+    clickPromptButton("Start Council (1)")
+    check(ns.Session.active and ns.PromptWindow.RaiderFrame():IsShown() and printed[#printed]:find("Could not post"),
+        "A blocked chat post leaves the council session and raider popup active")
+    C_ChatInfo.SendChatMessage = nil
     ns.Session.End()
     ns.PromptWindow.HideAll()
 end
@@ -559,7 +600,10 @@ do
     check(fallback and fallback:IsShown() and fallback:GetText():find("Votive Ring")
         and fallback:GetText():find("Ironoak Breastplate") and not ns.Session.active,
         "Native fallback lists both items and waits for confirmation on a widget failure")
+    ns.Store.Setup().announceAwards = false
     dialog.OnAccept()
+    ns.Store.Setup().announceAwards = true
+    check(#chatSent == 1, "Raid Announcements toggle also controls item links")
     check(ns.Session.active and #ns.Session.active.items == 2 and ns.Session.active.items[2].lootSlot == 2,
         "Fallback confirmation starts both drops with their original slots")
     ns.MasterLoot.EndSession()
@@ -604,6 +648,10 @@ local session = ns.MasterLoot.StartSession("Nefarian", {
     { itemID = 19372, name = "Helm of Endless Rage", link = ITEM_DB[19372][2], quality = 4, ilvl = 74, equipLoc = "INVTYPE_HEAD", lootSlot = 2, typeID = 4, subTypeID = 4 },
 }, false)
 check(session ~= nil, "MasterLoot started session")
+check(#chatSent == 2 and chatSent[2].ch == "RAID"
+    and chatSent[2].msg == "[Dancouncil] " .. ITEM_DB[19379][2] .. " " .. ITEM_DB[19372][2],
+    "Only the selected council drops appear in one raid message")
+chatSent = {}
 check(session.roster["Talia Crest"].class == "MAGE" and session.roster["Aldric Vance"].class == "WARRIOR",
     "Raid roster uses class tokens from the second UnitClass result")
 check(ns.CouncilWindow.Frame() and ns.CouncilWindow.Frame():IsShown(), "Council window opened automatically for ML/Council")
@@ -638,6 +686,7 @@ end
 mlPrompt:Hide()
 onEvent(ns.EventFrame, "LOOT_READY")
 check(not mlPrompt:IsShown(), "Re-opening corpse re-binds slots without re-prompting")
+check(#chatSent == 0, "Reopening loot and refreshing council do not repeat announcements")
 
 -- Raider submits response, council votes, ML tests tiebreaker Roll, then awards via GiveMasterLoot
 ns.MasterLoot.SubmitResponse(1, "bis", "Last piece", false)
@@ -833,6 +882,16 @@ g.setup.autoDeQuality = 4
 mlPrompt:Hide()
 onEvent(ns.EventFrame, "LOOT_READY")
 check(mlPrompt:IsShown() and #givenLoot == 3, "Mount bypasses epic auto-DE")
+local digest = ns.Sync.HistoryDigest(g)
+local broadcast = ns.Sync.BroadcastHistoryEntry
+local sentHistory = false
+ns.Sync.BroadcastHistoryEntry = function() sentHistory = true end
+CORPSE_SLOTS = { ITEM_DB[16800][2] }
+onEvent(ns.EventFrame, "LOOT_READY")
+onEvent(ns.EventFrame, "LOOT_SLOT_CLEARED", 1)
+check(#givenLoot == 4 and givenLoot[4].ci == 2, "Auto-DE still transfers eligible loot")
+check(not sentHistory and ns.Sync.HistoryDigest(g) == digest, "Auto-DE never stores or broadcasts a history entry")
+ns.Sync.BroadcastHistoryEntry = broadcast
 g.setup.autoDeQuality = 3
 
 -- Reset debug check (council-only debug role cannot edit guild settings)

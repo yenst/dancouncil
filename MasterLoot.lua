@@ -485,7 +485,7 @@ function MasterLoot.PickNextDETarget(slot, triedSet)
     return nil, nil
 end
 
-local function recordDEHistory(info, bossName, target, noteText, isMock)
+local function recordManualDE(info, bossName, target)
     local when = ns.Now()
     local g = ns.Store.Guild()
     if g then
@@ -501,11 +501,9 @@ local function recordDEHistory(info, bossName, target, noteText, isMock)
             response = "Disenchant",
             responseColor = "a87ffb",
             boss = bossName,
-            note = noteText or "",
             ml = ns.Sync.SelfName(),
-            mock = isMock == true or nil,
         }
-        if ns.Store.AddHistoryEntry(g, entry) and not isMock then
+        if ns.Store.AddHistoryEntry(g, entry) then
             ns.Sync.BroadcastHistoryEntry(g.history[entry.id])
         end
     end
@@ -538,13 +536,16 @@ local function finalizePendingDE(slot)
     end
     pendingDE[slot] = nil
     local target = p.current
-    local when = recordDEHistory(p.item, p.bossName, target, p.mode == "auto" and "Auto-DE" or "", false)
-    if p.mode == "manual" and p.sessionIdx and ns.Session.active then
+    if p.mode == "auto" then
+        ns.Print("Auto-DE: sent " .. (p.item.link or p.item.name) .. " to " .. target .. ".")
+        ns.Refresh()
+        return
+    end
+    local when = recordManualDE(p.item, p.bossName, target)
+    if p.sessionIdx and ns.Session.active then
         ns.Session.MarkAwarded(p.sessionIdx, target, "Disenchant", when)
         ns.Sync.BroadcastAward(ns.Session.active.id, p.sessionIdx, target, "Disenchant", when)
         announceAwardText(p.item.link or p.item.name, target, "Disenchant")
-    else
-        ns.Print("Auto-DE: sent " .. (p.item.link or p.item.name) .. " to " .. target .. ".")
     end
     ns.Refresh()
 end
@@ -751,6 +752,17 @@ end
 
 -- Session lifecycle ---------------------------------------------------------
 
+local function announceSessionLoot(session)
+    local send = (C_ChatInfo and C_ChatInfo.SendChatMessage) or SendChatMessage
+    if not send then return end
+    for _, line in ipairs(ns.Session.LootChatLines(session.items)) do
+        if not pcall(send, line, "RAID") then
+            ns.Print("Could not post loot links in raid chat. The council session is still active.")
+            return
+        end
+    end
+end
+
 local function processLocalRaiderItems()
     local s = ns.Session.active
     if not s then
@@ -790,7 +802,10 @@ function MasterLoot.StartSession(boss, items, isMock)
         roster = MasterLoot.ReadGroupRoster(isMock),
         isMock = isMock == true,
     })
-    if not isMock then ns.Sync.BroadcastSessionStart(session) end
+    if not isMock then
+        ns.Sync.BroadcastSessionStart(session)
+        if setup.announceAwards ~= false then announceSessionLoot(session) end
+    end
     processLocalRaiderItems()
     if ns.CouncilWindow and MasterLoot.IsPlayerCouncil() then
         ns.CouncilWindow.Show()
