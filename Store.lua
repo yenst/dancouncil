@@ -59,6 +59,7 @@ end
 local function defaultSettings()
     return {
         autoPass = false,
+        inviteKeyword = "",
         pollSound = true,
         minimap = { hide = false },
         debugMode = false,

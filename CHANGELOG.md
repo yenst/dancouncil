@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.4 - 2026-12-13
+- Added **Whisper auto-invite** in `/dc settings`. Enter a personal keyword to invite anyone who whispers it. Clear the field to turn it off.
+- If you lead the party, a whisper invite that fills the fifth spot or a request at five players starts a raid conversion. Further requests wait for the raid roster.
+
 ## 1.0.3 - 2026-12-12
 - Added class-colored names around the Casino Royale rim and turquoise pointers on your own pockets.
 

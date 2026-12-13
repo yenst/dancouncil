@@ -33,6 +33,7 @@ local function newEnv()
     loadModule("Init.lua", ns)
     loadModule("Store.lua", ns)
     loadModule("AutoPass.lua", ns)
+    loadModule("AutoInvite.lua", ns)
     loadModule("Session.lua", ns)
     loadModule("Roulette.lua", ns)
     loadModule("Sync.lua", ns)
@@ -63,6 +64,24 @@ do
     assertEq(ns.UnitFullName("player"), "Dan Pal", "UnitFullName resolves Forever First Last name via GUID map")
     _G.UnitName = nil
     _G.UnitGUID = nil
+end
+
+-- Personal whisper invites --------------------------------------------------
+do
+    local ns = newEnv()
+    local db = ns.Store.Init({ version = 2, settings = { autoPass = true } })
+    assertEq(db.settings.inviteKeyword, "", "Existing profiles default to no whisper invites")
+    assertTrue(db.settings.autoPass, "Adding the keyword preserves other settings")
+    assertTrue(not ns.AutoInvite.Matches("  ", " "), "Blank keyword stays disabled")
+    ns.AutoInvite.SetKeyword("  Raid+  ")
+    local saved = ns.Store.Init(ns.DeepCopy(db))
+    assertEq(saved.settings.inviteKeyword, "Raid+", "Trimmed personal keyword persists")
+    assertEq(ns.Store.Setup().inviteKeyword, nil, "Whisper keyword stays out of guild setup")
+    assertTrue(ns.AutoInvite.Matches(saved.settings.inviteKeyword, "  rAiD+ "), "Match ignores case and padding")
+    assertTrue(not ns.AutoInvite.Matches("raid+", "raidd"), "Keyword punctuation is literal")
+    assertTrue(not ns.AutoInvite.Matches("raid", "raid please"), "Only the whole whisper matches")
+    ns.AutoInvite.SetKeyword("  ")
+    assertTrue(not ns.AutoInvite.Matches(saved.settings.inviteKeyword, "Raid+"), "Clearing disables invites")
 end
 
 -- 2. Store: Setup, Council permissions, History & Tombstones ----------------

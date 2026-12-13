@@ -174,7 +174,12 @@ local function makeObj(kind)
             elseif k == "SetText" then self._text = tostring((...) or "")
             elseif k == "GetText" then return self._text
             elseif k == "GetFont" then return "Fonts\\FRIZQT__.TTF"
+            elseif k == "RegisterEvent" then
+                self._events = self._events or {}
+                self._events[...] = true
             elseif k == "HasFocus" then return false
+            elseif k == "ClearFocus" and self._scripts.OnEditFocusLost then
+                self._scripts.OnEditFocusLost(self)
             elseif k == "SetEnabled" then self._enabled = (...) == true
             elseif k == "GetScript" then return self._scripts[...]
             elseif k == "SetTexture" then self._texture = ...
@@ -205,9 +210,11 @@ end
 _G.UIParent = makeObj("UIParent")
 _G.GameTooltip = makeObj("GameTooltip")
 local buttons = {}
+local editBoxes = {}
 _G.CreateFrame = function(frameType, globalName)
     local f = makeObj(frameType)
     if frameType == "Button" then buttons[#buttons + 1] = f end
+    if frameType == "EditBox" then editBoxes[#editBoxes + 1] = f end
     if globalName then
         _G[globalName] = f
     end
@@ -243,6 +250,109 @@ check(DancouncilDB and DancouncilDB.version == 2, "DancouncilDB initialized to s
 check(#registeredSettings == 1, "Native Blizzard Settings panel registered")
 check(ns.MasterLoot.ClassForName("Aldric Vance") == "WARRIOR", "ClassForName resolves guildmate class from roster")
 check(ns.MasterLoot.ClassForName("Talia Crest") == "MAGE", "ClassForName resolves Talia Crest as MAGE")
+
+-- Personal whisper invites and asynchronous party conversion ----------------
+do
+    local raid, group, count, unitGUID = IsInRaid, IsInGroup, GetNumGroupMembers, UnitGUID
+    local after, timers = C_Timer.After, {}
+    local size, inRaid, leader, assistant = 0, false, false, false
+    local invites, conversions = {}, 0
+    IsInRaid = function() return inRaid end
+    IsInGroup = function() return size > 0 end
+    GetNumGroupMembers = function() return size end
+    UnitIsGroupLeader = function() return leader end
+    UnitIsGroupAssistant = function() return assistant end
+    UnitGUID = function(unit)
+        if unit == "party4" and size == 5 then return "Player-1-0005" end
+        return unitGUID(unit)
+    end
+    C_Timer.After = function(_, fn) timers[#timers + 1] = fn end
+    C_PartyInfo = {
+        InviteUnit = function(name) invites[#invites + 1] = name end,
+        ConvertToRaid = function() conversions = conversions + 1 end,
+    }
+
+    local keyword
+    for _, box in ipairs(editBoxes) do
+        if box.hint and box.hint:GetText() == "Keyword (blank = off)" then keyword = box end
+    end
+    local function whisper(sender, message, guid)
+        onEvent(ns.EventFrame, "CHAT_MSG_WHISPER", message or "inv", sender,
+            nil, nil, nil, nil, nil, nil, nil, nil, nil, guid)
+    end
+    local function roster()
+        onEvent(ns.EventFrame, "GROUP_ROSTER_UPDATE")
+    end
+
+    check(ns.EventFrame._events.CHAT_MSG_WHISPER, "Listens for incoming whispers")
+    whisper("Mira Vane")
+    check(#invites == 0, "Auto-invites start disabled")
+    keyword:SetText("  Inv ")
+    keyword._scripts.OnEnterPressed(keyword)
+    ns.Settings.Refresh()
+    check(keyword:GetText() == "Inv" and ns.db.settings.inviteKeyword == "Inv", "Keyword saves on Enter")
+    whisper("Mira Vane", "inv please")
+    whisper("Aldric Vance-Forever")
+    whisper("Mira Vane-Forever", " INV ")
+    check(#invites == 1 and invites[1] == "Mira Vane-Forever", "Solo invites preserve the full whisper sender")
+
+    size = 4
+    whisper("Fifth Player")
+    check(#invites == 1, "Party members without invite rights stay quiet")
+    leader = true
+    whisper("Fifth Player", "inv", "Player-1-0005")
+    check(invites[2] == "Fifth Player" and conversions == 0, "Fifth invite goes out as a party invite")
+    size = 5
+    roster()
+    roster()
+    check(conversions == 1, "Fifth join converts once using the whisper GUID")
+    whisper("Sixth Player")
+    whisper("Sixth Player")
+    whisper("Seventh Player")
+    check(#invites == 2 and conversions == 1, "Whispers wait for a single conversion")
+    inRaid = true
+    roster()
+    roster()
+    check(#invites == 4 and invites[3] == "Sixth Player" and invites[4] == "Seventh Player",
+        "Conversion releases each queued invite once in whisper order")
+    leader, assistant = false, true
+    whisper("Talia Crest-Forever")
+    whisper("Eighth Player")
+    size = 40
+    whisper("Extra Player")
+    check(#invites == 5 and invites[5] == "Eighth Player", "Raid assistants skip members and full raids")
+
+    inRaid, leader, size = false, true, 5
+    roster()
+    check(conversions == 1, "Unrelated full parties stay parties")
+    whisper("Late Arrival")
+    check(conversions == 2 and #invites == 5, "Matching whisper converts an already full party")
+    timers[#timers]()
+    inRaid = true
+    roster()
+    check(#invites == 5, "Timed-out requests never carry over into a later raid")
+    inRaid = false
+    whisper("Another Arrival")
+    check(conversions == 3, "A failed conversion can be retried")
+    leader, assistant = false, false
+    roster()
+    inRaid, leader = true, true
+    roster()
+    check(#invites == 5, "Losing leadership cancels pending requests")
+    inRaid = false
+    whisper("Last Arrival")
+    check(conversions == 4, "A new leader can start a fresh conversion")
+    keyword:SetText(" ")
+    keyword:ClearFocus()
+    inRaid = true
+    roster()
+    whisper("Disabled Again")
+    check(#invites == 5 and ns.db.settings.inviteKeyword == "", "Clearing on focus loss cancels queued invites")
+
+    IsInRaid, IsInGroup, GetNumGroupMembers, UnitGUID = raid, group, count, unitGUID
+    UnitIsGroupLeader, UnitIsGroupAssistant, C_PartyInfo = nil, nil, nil
+    C_Timer.After = after
+end
 
 -- Only a raid Master Looter may start a live council -------------------------
 do

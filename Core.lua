@@ -23,6 +23,7 @@ end
 events:RegisterEvent("ADDON_LOADED")
 events:RegisterEvent("PLAYER_LOGIN")
 events:RegisterEvent("CHAT_MSG_ADDON")
+events:RegisterEvent("CHAT_MSG_WHISPER")
 events:RegisterEvent("LOOT_READY")
 events:RegisterEvent("LOOT_SLOT_CLEARED")
 events:RegisterEvent("LOOT_CLOSED")
@@ -39,6 +40,10 @@ events:SetScript("OnEvent", function(_, event, ...)
         onPlayerLogin()
     elseif event == "CHAT_MSG_ADDON" then
         ns.Sync.OnAddonMessage(...)
+    elseif event == "CHAT_MSG_WHISPER" then
+        local message, sender = ...
+        local guid = select(12, ...)
+        ns.AutoInvite.OnWhisper(message, sender, guid)
     elseif event == "LOOT_READY" then
         ns.MasterLoot.OnLootReady()
     elseif event == "LOOT_SLOT_CLEARED" then
@@ -53,6 +58,9 @@ events:SetScript("OnEvent", function(_, event, ...)
         local _, encounterName = ...
         ns.MasterLoot.OnEncounterEnd(encounterName)
     elseif event == "GROUP_ROSTER_UPDATE" or event == "PARTY_LOOT_METHOD_CHANGED" then
+        if event == "GROUP_ROSTER_UPDATE" then
+            ns.AutoInvite.OnRosterUpdate()
+        end
         ns.PromptWindow.CheckMLPrompt()
     elseif event == "GUILD_ROSTER_UPDATE" then
         ns.MasterLoot.ScanGuildRoster()

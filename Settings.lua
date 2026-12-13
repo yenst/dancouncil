@@ -15,6 +15,11 @@ local MAX_OPTIONS = 6
 local MAX_MEMBER_CHIPS = 8
 local MENU_ROW_H = 22
 local MAX_MENU_ROWS = 10
+local INVITE_ROW_OFFSET = 152
+local INVITE_LABEL_W = 106
+local INVITE_INPUT_W = 146
+local INVITE_INPUT_H = 22
+local SECTION_GAP = 12
 
 local TIMEOUT_CHOICES = {
     { value = 0, label = "No timeout" },
@@ -603,6 +608,33 @@ end
 
 -- Options, Auto-DE, Guild Sync & Debug Mode ---------------------------------
 
+local function buildInviteKeyword(parent, x, y)
+    local label = W.Text(parent, 11, Theme.text)
+    label:SetText("Whisper auto-invite")
+    local box = W.InputBox(parent, INVITE_INPUT_W, INVITE_INPUT_H, "Keyword (blank = off)")
+    box:SetPoint("TOPLEFT", parent, "TOPLEFT", x + INVITE_LABEL_W, y)
+    label:SetPoint("LEFT", box, "LEFT", -INVITE_LABEL_W, 0)
+    W.Tooltip(box, function(tip)
+        tip:SetText("Whisper auto-invite")
+        tip:AddLine("Anyone who whispers this exact keyword gets an invite.")
+        tip:AddLine("Case doesn't matter. Leave blank to turn off.")
+        tip:AddLine("Full parties convert to raids when you lead.")
+    end)
+
+    local function refresh()
+        if not box:HasFocus() then
+            box:SetText(ns.db.settings.inviteKeyword)
+        end
+    end
+    box:HookScript("OnEditFocusLost", function(self)
+        ns.AutoInvite.SetKeyword(self:GetText())
+        refresh()
+    end)
+    addRefresher(refresh)
+    refresh()
+    return y - INVITE_INPUT_H - SECTION_GAP
+end
+
 local function buildBottomSections(parent, y)
     local leftX = PAD
     local rightX = PAD + COL_W + 24
@@ -667,6 +699,8 @@ local function buildBottomSections(parent, y)
             end
         end)
 
+    local optionsEndY = buildInviteKeyword(parent, leftX, y - INVITE_ROW_OFFSET)
+
     -- Right column: Auto-DE threshold + multi-player fallback DE queue + Guild Sync
     makeDropdown(parent, rightX, y, "Auto-DE:", 64, 188,
         function() return AUTO_DE_CHOICES end,
@@ -727,7 +761,7 @@ local function buildBottomSections(parent, y)
     histBtn:SetPoint("LEFT", councilBtn, "RIGHT", 6, 0)
 
     -- Debug Mode section (full width below)
-    local dy = math.min(y - 158, deEndY - 56)
+    local dy = math.min(optionsEndY, deEndY - 56)
     sectionHeader(parent, leftX, dy, "Debug Mode")
     dy = dy - 22
 

@@ -15,6 +15,7 @@ embeds.xml
 Init.lua
 Store.lua
 AutoPass.lua
+AutoInvite.lua
 Session.lua
 Roulette.lua
 Sync.lua
