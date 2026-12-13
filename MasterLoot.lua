@@ -10,6 +10,11 @@ MasterLoot.lastBoss = ""
 MasterLoot.rosterRankIndex = nil
 local MISC_TYPE, MOUNT_SUBTYPE = 15, 5
 local SPIN_REASON = "Casino Royale"
+local LOOT_RETRY_DELAY = 0.1
+local LOOT_RETRIES = 10
+local DEFAULT_THRESHOLD = 3
+local LEGACY_ITEM_SLOT = 1
+local lootScan
 local rosterClasses = {}
 local pendingDE = {} -- [lootSlot] = active DE transfer awaiting LOOT_SLOT_CLEARED / fallback retry
 local deToken = 0
@@ -96,12 +101,15 @@ local function raidUsesMasterLoot(method)
     return method == Enum.LootMethod.Masterlooter
 end
 
-function MasterLoot.IsMasterLooter()
-    if ns.Debug and ns.Debug.IsActive() then
-        return ns.Debug.Role() == "ml"
-    end
+local function isRaidMasterLooter()
     local method, partyID, raidID = MasterLoot.GetLootMethod()
     if not raidUsesMasterLoot(method) then return false end
+    -- Forever exposes the assignment directly even when GetLootMethod has
+    -- no unit indices yet. Keep the index checks for older clients.
+    if IsMasterLooter then
+        local assigned = IsMasterLooter()
+        if assigned ~= nil then return assigned end
+    end
     if partyID == 0 then return true end
     if raidID and UnitIsUnit then
         return UnitIsUnit("raid" .. raidID, "player")
@@ -109,11 +117,25 @@ function MasterLoot.IsMasterLooter()
     return false
 end
 
--- A simulated ML may open a test prompt, never process a real LOOT_READY.
+function MasterLoot.IsMasterLooter()
+    if ns.Debug.IsActive() then return ns.Debug.Role() == "ml" end
+    local s = ns.Session.active
+    if s and s.isMock then return not IsInGroup() and s.ml == ns.Sync.SelfName() end
+    return isRaidMasterLooter()
+end
+
+-- A solo preview can control its own session, never process real LOOT_READY.
 function MasterLoot.CanStartCouncil(isMock)
     if ns.Debug.IsActive() then return isMock == true and ns.Debug.Role() == "ml" end
-    if isMock then return false end
-    return MasterLoot.IsMasterLooter()
+    if isMock then return not IsInGroup() end
+    return isRaidMasterLooter()
+end
+
+function MasterLoot.OnRosterUpdate()
+    local s = ns.Session.active
+    if s and s.isMock and not ns.Debug.IsActive() and IsInGroup() then
+        MasterLoot.EndSession()
+    end
 end
 
 -- Scans the guild roster to learn every guildmate's Forever "First Last" name
@@ -301,8 +323,8 @@ end
 
 -- Roster & equipped gear ----------------------------------------------------
 
-function MasterLoot.ReadGroupRoster()
-    if ns.Debug and ns.Debug.IsActive() then
+function MasterLoot.ReadGroupRoster(isMock)
+    if isMock or ns.Debug.IsActive() then
         return ns.Debug.BuildMockRoster()
     end
     local list = {}
@@ -348,41 +370,54 @@ end
 
 -- Corpse loot scanning & slot re-binding ------------------------------------
 
+-- Forever can restrict target data inside an instance, even after the kill.
+-- Never branch on an unreadable value or send it to the raid as a boss name.
+local function readable(value)
+    if issecretvalue and issecretvalue(value) then return nil end
+    if canaccessvalue and not canaccessvalue(value) then return nil end
+    return value
+end
+
+local function deadTargetName()
+    if not UnitIsDead or not UnitName then return end
+    if not readable(UnitIsDead("target")) then return end
+    local name = readable(UnitName("target"))
+    if type(name) == "string" and name ~= "" then return name end
+end
+
 local function currentBossName()
-    if UnitExists and UnitExists("target") and UnitIsDead and UnitIsDead("target") then
-        local name = UnitName and UnitName("target")
-        if name and name ~= "" then
-            return name
-        end
-    end
+    -- This is only a label. A failed unit query must not discard the drops.
+    local ok, name = pcall(deadTargetName)
+    if ok and name then return name end
     if MasterLoot.lastBoss ~= "" then
         return MasterLoot.lastBoss
     end
     return "Boss Loot"
 end
 
--- Re-binds lootSlot indices to an active session when ML re-opens the corpse.
--- Returns true if every eligible drop is already part of the active session.
-local function rebindActiveSessionSlots(corpseItems)
-    local s = ns.Session.active
-    if not s then
-        return false
-    end
-    local usedSlots = {}
-    local matchedAny = false
-    for _, sItem in ipairs(s.items) do
-        if not sItem.awardedTo then
-            for _, cItem in ipairs(corpseItems) do
-                if not usedSlots[cItem.lootSlot] and cItem.itemID == sItem.itemID then
-                    sItem.lootSlot = cItem.lootSlot
-                    usedSlots[cItem.lootSlot] = true
-                    matchedAny = true
-                    break
-                end
-            end
+local function findSessionItem(items, id, matched)
+    for _, item in ipairs(items) do
+        if item.lootSlot and not item.awardedTo and item.itemID == id and not matched[item] then
+            return item
         end
     end
-    return matchedAny
+end
+
+-- A single duplicate from an earlier boss must not suppress a new prompt.
+-- Rebind only after every drop has a distinct, unawarded corpse item.
+local function rebindActiveSessionSlots(corpseItems)
+    local s = ns.Session.active
+    if not s or s.isMock then return false end
+    local matched = {}
+    for _, drop in ipairs(corpseItems) do
+        local item = findSessionItem(s.items, drop.itemID, matched)
+        if not item then return false end
+        matched[item] = drop.lootSlot
+    end
+    for item, slot in pairs(matched) do
+        item.lootSlot = slot
+    end
+    return true
 end
 
 -- Direct GiveMasterLoot candidate lookup (exact Forever First Last match first,
@@ -608,51 +643,107 @@ local function tryAutoDE(info, bossName)
     return true
 end
 
-function MasterLoot.OnLootReady()
-    MasterLoot.lootOpen = MasterLoot.CanStartCouncil(false)
-    if not MasterLoot.lootOpen then return end
+local function isItemSlot(slot)
+    if LootSlotHasItem then return LootSlotHasItem(slot) end
+    if not GetLootSlotType then return true end
+    local itemType = Enum and Enum.LootSlotType and Enum.LootSlotType.Item
+    return GetLootSlotType(slot) == (itemType or LOOT_SLOT_ITEM or LEGACY_ITEM_SLOT)
+end
+
+-- LOOT_READY can precede both the slot links and the item cache. Finish
+-- collecting the window before issuing any irreversible auto-DE transfers.
+local function readDrops()
     local num = GetNumLootItems and GetNumLootItems() or 0
-    local threshold = GetLootThreshold and GetLootThreshold() or 3
-    local bossName = currentBossName()
+    local threshold = GetLootThreshold and GetLootThreshold() or DEFAULT_THRESHOLD
     local drops = {}
-    local autoSent = false
+    local pending = num == 0
     for slot = 1, num do
-        local slotType = GetLootSlotType and GetLootSlotType(slot)
-        local isItem = (slotType == nil) or (slotType == (LOOT_SLOT_ITEM or 1))
-        if isItem then
+        if isItemSlot(slot) then
             local link = GetLootSlotLink and GetLootSlotLink(slot)
             local info = link and readItemInfo(link)
-            if info and info.quality >= threshold and not SKIP_ITEM_TYPES[info.typeID] then
+            if not info then
+                pending = true
+            elseif info.quality >= threshold and not SKIP_ITEM_TYPES[info.typeID] then
                 info.lootSlot = slot
-                if tryAutoDE(info, bossName) then
-                    autoSent = true
-                else
-                    drops[#drops + 1] = info
-                end
+                drops[#drops + 1] = info
             end
         end
     end
-    if autoSent then
-        ns.Refresh()
+    return drops, pending
+end
+
+local function processDrops(items, scan)
+    if #items == 0 then return end
+    scan.stage = "boss label"
+    local bossName = currentBossName()
+    scan.stage = "auto-DE"
+    local drops = {}
+    for _, info in ipairs(items) do
+        if not tryAutoDE(info, bossName) then
+            drops[#drops + 1] = info
+        end
     end
-    if #drops == 0 then
-        return
-    end
+    if #items > #drops then ns.Refresh() end
+    if #drops == 0 then return end
     if rebindActiveSessionSlots(drops) then
+        scan.stage = "active session"
         ns.Refresh()
         return
     end
-    if ns.PromptWindow then
-        ns.PromptWindow.ShowMLPrompt(bossName, drops, false)
+    scan.stage = "opening prompt"
+    scan.stage = ns.PromptWindow.ShowMLPrompt(bossName, drops, false)
+end
+
+local function scanLoot(scan, retries)
+    if scan ~= lootScan then return end
+    MasterLoot.lootOpen = MasterLoot.CanStartCouncil(false)
+    if not MasterLoot.lootOpen then return end
+    local drops, pending = readDrops()
+    scan.eligible = #drops
+    scan.pending = pending
+    if pending and retries > 0 and C_Timer and C_Timer.After then
+        C_Timer.After(LOOT_RETRY_DELAY, function() scanLoot(scan, retries - 1) end)
+        return
     end
+    scan.complete = true
+    processDrops(drops, scan)
+end
+
+function MasterLoot.LootStatus()
+    local method, partyID, raidID = MasterLoot.GetLootMethod()
+    local prompt = ns.PromptWindow.MLFrame()
+    local status = "closed"
+    if lootScan then
+        status = "not eligible"
+        if lootScan.eligible then
+            status = string.format("%d eligible, pending=%s", lootScan.eligible, tostring(lootScan.pending))
+            if lootScan.stage then status = status .. ", " .. lootScan.stage end
+        end
+    end
+    return string.format("raid=%s, method=%s, partyID=%s, raidID=%s, ML=%s, debug=%s, loot=%s, prompt=%s",
+        tostring(IsInRaid()), tostring(method), tostring(partyID), tostring(raidID),
+        tostring(isRaidMasterLooter()), tostring(ns.Debug.IsActive()), status, tostring(prompt and prompt:IsShown() or false))
+end
+
+function MasterLoot.OnLootReady()
+    lootScan = {}
+    scanLoot(lootScan, LOOT_RETRIES)
+end
+
+function MasterLoot.OnLootOpened()
+    -- Both events can fire for one loot window. Don't repeat its prompt or DE.
+    if lootScan and lootScan.complete then return end
+    MasterLoot.OnLootReady()
 end
 
 function MasterLoot.OnLootClosed()
+    lootScan = nil
     MasterLoot.lootOpen = false
     pendingDE = {}
 end
 
 function MasterLoot.OnEncounterEnd(encounterName)
+    encounterName = readable(encounterName)
     if type(encounterName) == "string" and encounterName ~= "" then
         MasterLoot.lastBoss = encounterName
     end
@@ -696,10 +787,10 @@ function MasterLoot.StartSession(boss, items, isMock)
         timeout = tonumber(setup.timeout) or 0,
         responses = setup.responses,
         items = items,
-        roster = MasterLoot.ReadGroupRoster(),
+        roster = MasterLoot.ReadGroupRoster(isMock),
         isMock = isMock == true,
     })
-    ns.Sync.BroadcastSessionStart(session)
+    if not isMock then ns.Sync.BroadcastSessionStart(session) end
     processLocalRaiderItems()
     if ns.CouncilWindow and MasterLoot.IsPlayerCouncil() then
         ns.CouncilWindow.Show()
@@ -727,33 +818,27 @@ end
 
 -- Manual /dc add <itemLink|itemID>
 function MasterLoot.AddManualItem(arg)
-    if not MasterLoot.IsMasterLooter() then
-        ns.Print("You must be the raid Master Looter to stage an item. Use /dc test for a preview.")
+    local id, link = ns.ParseManualItem(arg)
+    if not id then
+        ns.Print("Type /dc add followed by a space, then Shift-click an item or enter its ID.")
         return false
     end
-    local id = ns.ItemIDFromLink(arg)
-    local info = readItemInfo(arg) or (id and readItemInfo(id))
+    local isMock = ns.Debug.IsActive() or not IsInGroup()
+    if not MasterLoot.CanStartCouncil(isMock) then
+        ns.Print("Only the assigned raid Master Looter can start a live council. Use /dc add while solo to preview.")
+        return false
+    end
+    local info = readItemInfo(link or id)
+    if not info and link then info = readItemInfo(id) end
     if not info then
-        if id then
-            info = {
-                itemID = id,
-                name = ns.ItemNameFromLink(arg),
-                link = (type(arg) == "string" and arg:find("|Hitem:")) and arg or ("item:" .. id),
-                quality = 4,
-                ilvl = 0,
-                equipLoc = "",
-            }
-        else
-            ns.Print("Usage: /dc add <itemLink or itemID>")
-            return false
-        end
+        info = { itemID = id, name = "Item " .. id, link = "item:" .. id, quality = 4 }
     end
-    local isMock = ns.Debug and ns.Debug.IsActive()
-    if ns.PromptWindow then
-        ns.PromptWindow.ShowMLPrompt(currentBossName(), { info }, isMock)
-    else
-        MasterLoot.StartSession(currentBossName(), { info }, isMock)
+    if link then
+        info.link = link
+        info.name = ns.ItemNameFromLink(link)
     end
+    local title = isMock and "Solo preview" or currentBossName()
+    ns.PromptWindow.ShowMLPrompt(title, { info }, isMock)
     return true
 end
 
@@ -1131,6 +1216,11 @@ function MasterLoot.AwardItem(idx, winner, reasonOverride)
     end
     local when = ns.Now()
     ns.Session.MarkAwarded(idx, cleanWinner, reasonLabel, when)
+    -- Standalone previews leave no saved history, even locally.
+    if s.isMock and not ns.Debug.IsActive() then
+        ns.Refresh()
+        return true
+    end
     ns.Sync.BroadcastAward(s.id, idx, cleanWinner, reasonLabel, when)
 
     local rosterEntry = s.roster[cleanWinner]
@@ -1159,7 +1249,7 @@ function MasterLoot.AwardItem(idx, winner, reasonOverride)
 
     announceAwardText(item.link or item.name, cleanWinner, reasonLabel)
     if not handedOut and not s.isMock then
-        ns.Print("Recorded award for " .. (item.link or item.name) .. " -> " .. cleanWinner .. " (corpse closed — loot/trade manually).")
+        ns.Print("Recorded award for " .. (item.link or item.name) .. " -> " .. cleanWinner .. ". Loot or trade it manually.")
     end
 
     ns.Refresh()
@@ -1173,7 +1263,7 @@ function MasterLoot.EndSession()
     end
     local sid = s.id
     ns.Session.End()
-    ns.Sync.BroadcastSessionEnd(sid)
+    if not s.isMock then ns.Sync.BroadcastSessionEnd(sid) end
     if ns.PromptWindow then
         ns.PromptWindow.HideAll()
     end

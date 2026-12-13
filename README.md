@@ -19,10 +19,11 @@ Minimal guild Loot Council addon for **World of Warcraft: Forever** (`Interface:
 - `/dc` (or `/dancouncil`) — toggle Council & History window
 - `/dc settings` — open Blizzard Settings -> AddOns -> Dancouncil
 - `/dc history` — open History tab
-- `/dc add <itemLink|itemID>` — stage an item manually
+- `/dc add <itemLink|itemID>` — Type `/dc add` followed by a space, Shift-click an item, then press Enter. Choose **Start Council** to begin or **Skip** to cancel. The assigned raid Master Looter can start a live session and trade the item to the winner. Solo players get a preview with simulated raiders and no saved awards.
 - `/dc sync` — trigger guild sync
 - `/dc test` — simulate a boss loot drop (enables Debug Mode)
 - `/dc debug [on|off|ml|council|raider|loot|seed|sync|reset|log]` — control Debug Mode
+- `/dc debug info` — Check raid membership, Master Looter assignment and popup status. Run with the loot window open to see how many items qualified.
 
 ## Development & Packaging
 

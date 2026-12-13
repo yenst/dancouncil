@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.5 - 2026-12-13
+- Fixed the last player's Vote and Award buttons overlapping History and Settings. The council window shows ten full rows and scrolls through the rest of the raid.
+- Fixed missed Start Council prompts when loot data arrives late, boss details are restricted, or an earlier session shares a drop with the new boss. A standard WoW confirmation appears if the custom picker fails.
+- Updated `/dc add` to preserve the linked item and keep manual awards separate from corpse loot. Solo players can preview a session without enabling Debug Mode.
+- Added loot and prompt diagnostics to `/dc debug info`. Run it with the loot window open.
+
 ## 1.0.4 - 2026-12-13
 - Added **Whisper auto-invite** in `/dc settings`. Enter a personal keyword to invite anyone who whispers it. Clear the field to turn it off.
 - If you lead the party, a whisper invite that fills the fifth spot or a request at five players starts a raid conversion. Further requests wait for the raid roster.

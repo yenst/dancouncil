@@ -211,8 +211,9 @@ _G.UIParent = makeObj("UIParent")
 _G.GameTooltip = makeObj("GameTooltip")
 local buttons = {}
 local editBoxes = {}
-_G.CreateFrame = function(frameType, globalName)
+_G.CreateFrame = function(frameType, globalName, parent)
     local f = makeObj(frameType)
+    f._parent = parent
     if frameType == "Button" then buttons[#buttons + 1] = f end
     if frameType == "EditBox" then editBoxes[#editBoxes + 1] = f end
     if globalName then
@@ -408,6 +409,189 @@ do
     IsInRaid = raid
 end
 
+-- /dc add uses the same confirmation as corpse loot, without a loot slot.
+do
+    local function clickPromptButton(label)
+        for _, button in ipairs(buttons) do
+            if button.text and button.text:GetText() == label then
+                button:Click()
+                return
+            end
+        end
+        error("Missing prompt button " .. label)
+    end
+
+    local link = ITEM_DB[19372][2]:gsub(":60:", ":59:")
+    local prompt = ns.PromptWindow.MLFrame()
+    onEvent(ns.EventFrame, "LOOT_CLOSED")
+    local raid, group = IsInRaid, IsInGroup
+    IsInRaid = function() return false end
+    IsInGroup = function() return false end
+    SlashCmdList.DANCOUNCIL("add")
+    check(not prompt:IsShown() and printed[#printed]:find("Shift%-click"), "Missing item explains how to link loot")
+    local uncached = "|cffa335ee|Hitem:99999::::::::60:::::::|h[Uncached Ring]|h|r"
+    SlashCmdList.DANCOUNCIL("add " .. uncached)
+    check(prompt:IsShown() and prompt.subtitle:GetText() == "Solo preview" and not ns.Session.active,
+        "Solo link opens a clearly labeled preview before confirmation")
+    clickPromptButton("Start Council (1)")
+    local preview = ns.Session.active
+    check(preview and preview.isMock and preview.items[1].link == uncached and preview.items[1].name == "Uncached Ring",
+        "Preview works before the item is cached")
+    check(not ns.Debug.IsActive() and ns.MasterLoot.IsMasterLooter() and preview.roster["Mira Vane"],
+        "Solo preview uses simulated raiders without enabling persistent debug mode")
+    onEvent(ns.EventFrame, "LOOT_READY")
+    check(not ns.MasterLoot.lootOpen and not prompt:IsShown(), "A preview cannot enable corpse handling")
+    check(ns.MasterLoot.AwardItem(1, "Mira Vane") and preview.items[1].awardedTo == "Mira Vane"
+        and not next(ns.Store.Guild().history) and #givenLoot == 0, "Solo awards leave history and loot untouched")
+    IsInGroup = group
+    onEvent(ns.EventFrame, "GROUP_ROSTER_UPDATE")
+    check(not ns.Session.active and not ns.PromptWindow.RaiderFrame():IsShown(), "Joining a group ends the solo preview")
+    IsInRaid = raid
+
+    SlashCmdList.DANCOUNCIL("add " .. link)
+    check(prompt:IsShown() and not ns.Session.active, "Linked item waits for Start Council")
+    clickPromptButton("Skip")
+    check(not prompt:IsShown() and not ns.Session.active, "Skip cancels a manual start")
+    SlashCmdList.DANCOUNCIL("add " .. link)
+    clickPromptButton("Start Council (1)")
+    local s = ns.Session.active
+    check(s and not s.isMock and #s.items == 1 and not prompt:IsShown(), "Confirm starts a live single-item session")
+    local item = s.items[1]
+    check(item.itemID == 19372 and item.name == "Helm of Endless Rage" and item.link == link,
+        "Manual start preserves the exact linked item and multi-word name")
+    onEvent(ns.EventFrame, "LOOT_READY")
+    check(not item.lootSlot, "Opening a corpse with the same drop cannot claim a manually added item")
+    ns.Session.End()
+    ns.PromptWindow.HideAll()
+end
+
+-- Forever can report the assignment before it has roster indices or item data.
+do
+    local originalSlots = CORPSE_SLOTS
+    local ring = "|cffa335ee|Hitem:278519::::::::60:::::::|h[Votive Ring]|h|r"
+    local chest = "|cffa335ee|Hitem:278207::::::::60:::::::|h[Ironoak Breastplate]|h|r"
+    ITEM_DB[278519] = { "Votive Ring", ring, 4, 0, 60, "Armor", "Misc", 1, "INVTYPE_FINGER", "ring", 0, 4, 0 }
+    ITEM_DB[278207] = { "Ironoak Breastplate", chest, 4, 0, 60, "Armor", "Plate", 1, "INVTYPE_CHEST", "plate", 0, 4, 4 }
+    CORPSE_SLOTS = { ring, chest }
+    local oldEnum, party, native = Enum, C_PartyInfo, IsMasterLooter
+    local getItem, slotType, after = GetItemInfo, GetLootSlotType, C_Timer.After
+    local prompt = ns.PromptWindow.MLFrame()
+    local timers = {}
+    Enum = { LootMethod = { Masterlooter = 2 }, LootSlotType = { Item = 7 } }
+    C_PartyInfo = { GetLootMethod = function() return Enum.LootMethod.Masterlooter end }
+    IsMasterLooter = function() return true end
+    C_Timer.After = function(_, fn) timers[#timers + 1] = fn end
+    GetLootSlotType = function() return Enum.LootSlotType.Item end
+    onEvent(ns.EventFrame, "LOOT_CLOSED")
+    ns.HandleSlash("add " .. ring)
+    check(prompt:IsShown(), "Native Master Looter can add linked items without raid indices")
+    prompt:Hide()
+    ns.HandleSlash("add 278519")
+    check(prompt:IsShown(), "Votive Ring ID also opens the prompt")
+    prompt:Hide()
+    onEvent(ns.EventFrame, "LOOT_READY")
+    check(prompt:IsShown(), "Native Master Looter gets the Forever loot prompt")
+    ns.HandleSlash("debug info")
+    check(printed[#printed]:find("ML=true") and printed[#printed]:find("2 eligible")
+        and printed[#printed]:find("prompt=true"), "Debug info explains live loot and prompt state")
+    prompt:Hide()
+    onEvent(ns.EventFrame, "LOOT_OPENED")
+    check(not prompt:IsShown(), "Opening the same loot window cannot repeat a dismissed prompt")
+    onEvent(ns.EventFrame, "LOOT_CLOSED")
+    onEvent(ns.EventFrame, "LOOT_OPENED")
+    check(ns.EventFrame._events.LOOT_OPENED and prompt:IsShown(), "LOOT_OPENED can populate the prompt by itself")
+    prompt:Hide()
+    onEvent(ns.EventFrame, "LOOT_CLOSED")
+    local oldDead, oldSecret, oldName = UnitIsDead, issecretvalue, UnitName
+    local restricted = {}
+    issecretvalue = function(value) return value == restricted end
+    ns.MasterLoot.OnEncounterEnd("Bandalar")
+    UnitIsDead = function() return restricted end
+    onEvent(ns.EventFrame, "LOOT_READY")
+    check(prompt:IsShown() and prompt.subtitle:GetText() == "Bandalar",
+        "Restricted target death status falls back to the encounter")
+    prompt:Hide()
+    onEvent(ns.EventFrame, "LOOT_CLOSED")
+    UnitIsDead = oldDead
+    UnitName = function(unit)
+        if unit == "target" then return restricted end
+        return oldName(unit)
+    end
+    ns.MasterLoot.OnEncounterEnd(restricted)
+    onEvent(ns.EventFrame, "LOOT_READY")
+    check(prompt:IsShown() and prompt.subtitle:GetText() == "Bandalar",
+        "Restricted boss name cannot block the two eligible drops")
+    prompt:Hide()
+    onEvent(ns.EventFrame, "LOOT_CLOSED")
+    UnitIsDead = function() error("restricted target") end
+    local opened = pcall(onEvent, ns.EventFrame, "LOOT_READY")
+    check(opened and prompt:IsShown(), "Loot prompt survives unavailable target APIs")
+    prompt:Hide()
+    onEvent(ns.EventFrame, "LOOT_CLOSED")
+    UnitIsDead, issecretvalue, UnitName = oldDead, oldSecret, oldName
+    ns.MasterLoot.lastBoss = ""
+    local old = ns.Session.Start({
+        ml = ns.Sync.SelfName(),
+        items = { { itemID = 278519, lootSlot = 3 } },
+    })
+    onEvent(ns.EventFrame, "LOOT_READY")
+    check(prompt:IsShown() and old.items[1].lootSlot == 3,
+        "A partial match with the previous corpse cannot suppress new loot or rebind its slots")
+    ns.Session.End()
+    prompt:Hide()
+    onEvent(ns.EventFrame, "LOOT_CLOSED")
+
+    local setTitle = prompt.subtitle.SetText
+    prompt.subtitle.SetText = function() error("simulated widget failure") end
+    local dialog, fallback
+    StaticPopupDialogs = {}
+    StaticPopup_Show = function(key, names)
+        dialog = StaticPopupDialogs[key]
+        fallback = makeObj("Frame")
+        fallback:SetText(names)
+        return fallback
+    end
+    StaticPopup_Hide = function(key)
+        fallback:Hide()
+        StaticPopupDialogs[key].OnHide()
+    end
+    onEvent(ns.EventFrame, "LOOT_READY")
+    check(fallback and fallback:IsShown() and fallback:GetText():find("Votive Ring")
+        and fallback:GetText():find("Ironoak Breastplate") and not ns.Session.active,
+        "Native fallback lists both items and waits for confirmation on a widget failure")
+    dialog.OnAccept()
+    check(ns.Session.active and #ns.Session.active.items == 2 and ns.Session.active.items[2].lootSlot == 2,
+        "Fallback confirmation starts both drops with their original slots")
+    ns.MasterLoot.EndSession()
+    check(not fallback:IsShown(), "Ending the session clears the fallback dialog")
+    prompt.subtitle.SetText = setTitle
+    StaticPopup_Show, StaticPopup_Hide, StaticPopupDialogs = nil, nil, nil
+    onEvent(ns.EventFrame, "LOOT_CLOSED")
+    GetItemInfo = function() return nil end
+    onEvent(ns.EventFrame, "LOOT_READY")
+    GetItemInfo = getItem
+    if timers[1] then timers[1]() end
+    check(prompt:IsShown(), "Delayed item cache retries after LOOT_READY")
+    prompt:Hide()
+    onEvent(ns.EventFrame, "LOOT_CLOSED")
+    timers = {}
+    GetItemInfo = function() return nil end
+    onEvent(ns.EventFrame, "LOOT_READY")
+    onEvent(ns.EventFrame, "LOOT_CLOSED")
+    GetItemInfo = getItem
+    if timers[1] then timers[1]() end
+    check(not prompt:IsShown(), "Expired scan cannot reopen a closed loot window")
+    IsMasterLooter = function() return false end
+    C_PartyInfo.GetLootMethod = function() return Enum.LootMethod.Masterlooter, 0, 1 end
+    onEvent(ns.EventFrame, "LOOT_READY")
+    check(not prompt:IsShown(), "Native non-ML result wins over stale roster indices")
+    prompt:Hide()
+    onEvent(ns.EventFrame, "LOOT_CLOSED")
+    Enum, C_PartyInfo, IsMasterLooter = oldEnum, party, native
+    GetLootSlotType, C_Timer.After = slotType, after
+    CORPSE_SLOTS = originalSlots
+end
+
 -- Corpse-direct Master Loot flow --------------------------------------------
 
 onEvent(ns.EventFrame, "LOOT_READY")
@@ -424,6 +608,31 @@ check(session.roster["Talia Crest"].class == "MAGE" and session.roster["Aldric V
     "Raid roster uses class tokens from the second UnitClass result")
 check(ns.CouncilWindow.Frame() and ns.CouncilWindow.Frame():IsShown(), "Council window opened automatically for ML/Council")
 check(ns.PromptWindow.RaiderFrame() and ns.PromptWindow.RaiderFrame():IsShown(), "Raider popup opened for pending items")
+
+-- A full raid should scroll within the space above History and Settings.
+do
+    local originalRoster = session.roster
+    session.roster = {}
+    for i = 1, 40 do
+        local name = string.format("Player %02d", i)
+        session.roster[name] = { name = name, class = "MAGE" }
+    end
+    ns.CouncilWindow.Refresh()
+    local rows = {}
+    for _, button in ipairs(buttons) do
+        local row = button._parent
+        if row and row.awardBtn == button and row:IsShown() then
+            rows[#rows + 1] = row
+        end
+    end
+    check(#rows == 10 and rows[#rows].candName == "Player 10", "Ten complete rows fit above the council footer")
+    local list = rows[1]._parent
+    list:GetScript("OnMouseWheel")(list, -40)
+    check(rows[1].candName == "Player 31" and rows[#rows].candName == "Player 40",
+        "Scrolling reaches the last raider without adding a row over the footer")
+    session.roster = originalRoster
+    ns.CouncilWindow.Refresh()
+end
 
 -- Re-opening corpse must silently re-bind slots without re-showing ML Prompt
 mlPrompt:Hide()

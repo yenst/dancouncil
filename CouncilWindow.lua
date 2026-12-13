@@ -16,8 +16,16 @@ local SIDE_TAB_GAP = 4
 local MAX_SIDE_TABS = 10
 local ACTION_BUTTON_SIZE = 26
 local ACTION_GLYPH_SIZE = 18
+local BODY_PAD_Y = 8
+local ITEM_BAR_H = 40
+local COLUMN_GAP = 6
+local COLUMN_H = 16
+local LIST_GAP = 2
 local CAND_ROW_H = 28
-local MAX_CAND_ROWS = 11
+-- WoW frames don't clip children. Only create rows that fit above the footer.
+local BODY_H = WIN_H - W.TITLE_BAR_HEIGHT - W.FOOTER_BAR_HEIGHT - 2 * BODY_PAD_Y
+local LIST_H = BODY_H - ITEM_BAR_H - COLUMN_GAP - COLUMN_H - LIST_GAP
+local MAX_CAND_ROWS = math.floor(LIST_H / CAND_ROW_H)
 
 local win
 local lootSideTabs = {}
@@ -523,8 +531,8 @@ local function buildWindow()
     end
 
     local body = CreateFrame("Frame", nil, win)
-    body:SetPoint("TOPLEFT", win, "TOPLEFT", PAD, -(W.TITLE_BAR_HEIGHT + 8))
-    body:SetPoint("BOTTOMRIGHT", win, "BOTTOMRIGHT", -PAD, W.FOOTER_BAR_HEIGHT + 8)
+    body:SetPoint("TOPLEFT", win, "TOPLEFT", PAD, -(W.TITLE_BAR_HEIGHT + BODY_PAD_Y))
+    body:SetPoint("BOTTOMRIGHT", win, "BOTTOMRIGHT", -PAD, W.FOOTER_BAR_HEIGHT + BODY_PAD_Y)
 
     -- Empty state
     emptyState = CreateFrame("Frame", nil, body)
@@ -551,7 +559,7 @@ local function buildWindow()
     local bar = W.Panel(activeBody, "inset")
     bar:SetPoint("TOPLEFT", activeBody, "TOPLEFT", 0, 0)
     bar:SetPoint("TOPRIGHT", activeBody, "TOPRIGHT", 0, 0)
-    bar:SetHeight(40)
+    bar:SetHeight(ITEM_BAR_H)
 
     local iconBtn = CreateFrame("Button", nil, bar)
     iconBtn:SetSize(26, 26)
@@ -636,9 +644,9 @@ local function buildWindow()
 
     -- Column headers
     local cols = CreateFrame("Frame", nil, activeBody)
-    cols:SetPoint("TOPLEFT", bar, "BOTTOMLEFT", 0, -6)
-    cols:SetPoint("TOPRIGHT", bar, "BOTTOMRIGHT", 0, -6)
-    cols:SetHeight(16)
+    cols:SetPoint("TOPLEFT", bar, "BOTTOMLEFT", 0, -COLUMN_GAP)
+    cols:SetPoint("TOPRIGHT", bar, "BOTTOMRIGHT", 0, -COLUMN_GAP)
+    cols:SetHeight(COLUMN_H)
     local function colLbl(text, x)
         local l = W.Text(cols, 10, Theme.dim)
         l:SetPoint("LEFT", x, 0)
@@ -652,7 +660,7 @@ local function buildWindow()
 
     -- Candidate list
     local list = CreateFrame("Frame", nil, activeBody)
-    list:SetPoint("TOPLEFT", cols, "BOTTOMLEFT", 0, -2)
+    list:SetPoint("TOPLEFT", cols, "BOTTOMLEFT", 0, -LIST_GAP)
     list:SetPoint("BOTTOMRIGHT", activeBody, "BOTTOMRIGHT", 0, 0)
     list:EnableMouseWheel(true)
     list:SetScript("OnMouseWheel", function(_, delta)

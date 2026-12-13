@@ -4,7 +4,7 @@ local ADDON, ns = ...
 -- WoW Forever name & item helpers. Free of UI dependencies.
 ns.name = ADDON
 ns.TITLE = "Dancouncil"
-ns.VERSION = "1.0.4"
+ns.VERSION = "1.0.5"
 ns.ICON = "Interface\\AddOns\\Dancouncil\\Media\\icon"
 
 local listeners = {}
@@ -213,4 +213,17 @@ function ns.ItemNameFromLink(link)
         return "Unknown Item"
     end
     return link:match("%[(.-)%]") or link
+end
+
+-- /dc add accepts one item. Keep the complete chat link since a lookup by
+-- ID alone can return a different variant. Returns itemID, optional link.
+function ns.ParseManualItem(text)
+    local arg = ns.Trim(text)
+    local id = tonumber(arg:match("^(%d+)$") or arg:match("^item:(%d+)$"))
+    if id and id > 0 then return id end
+
+    local link = arg:gsub("^|c%x%x%x%x%x%x%x%x", ""):gsub("^|cn%w+:", ""):gsub("|r$", "")
+    id = tonumber(link:match("^|Hitem:(%d+)[^|]*|h%[[^|]+%]|h$"))
+    if id and id > 0 then return id, arg end
+    return nil
 end

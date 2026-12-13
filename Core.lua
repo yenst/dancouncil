@@ -25,6 +25,7 @@ events:RegisterEvent("PLAYER_LOGIN")
 events:RegisterEvent("CHAT_MSG_ADDON")
 events:RegisterEvent("CHAT_MSG_WHISPER")
 events:RegisterEvent("LOOT_READY")
+events:RegisterEvent("LOOT_OPENED")
 events:RegisterEvent("LOOT_SLOT_CLEARED")
 events:RegisterEvent("LOOT_CLOSED")
 events:RegisterEvent("UI_ERROR_MESSAGE")
@@ -46,6 +47,8 @@ events:SetScript("OnEvent", function(_, event, ...)
         ns.AutoInvite.OnWhisper(message, sender, guid)
     elseif event == "LOOT_READY" then
         ns.MasterLoot.OnLootReady()
+    elseif event == "LOOT_OPENED" then
+        ns.MasterLoot.OnLootOpened()
     elseif event == "LOOT_SLOT_CLEARED" then
         local slot = ...
         ns.MasterLoot.OnLootSlotCleared(slot)
@@ -59,6 +62,7 @@ events:SetScript("OnEvent", function(_, event, ...)
         ns.MasterLoot.OnEncounterEnd(encounterName)
     elseif event == "GROUP_ROSTER_UPDATE" or event == "PARTY_LOOT_METHOD_CHANGED" then
         if event == "GROUP_ROSTER_UPDATE" then
+            ns.MasterLoot.OnRosterUpdate()
             ns.AutoInvite.OnRosterUpdate()
         end
         ns.PromptWindow.CheckMLPrompt()
@@ -107,6 +111,7 @@ local function handleDebugCommand(arg)
             tostring(ns.MasterLoot.IsPlayerOfficer()),
             tostring(ns.MasterLoot.IsPlayerCouncil()),
             tostring(ns.MasterLoot.CanPlayerEditSetup())))
+        ns.Print(ns.MasterLoot.LootStatus())
     else
         ns.Print("Debug usage: /dc debug [on|off|ml|council|raider|loot|seed|sync|reset|log|info]")
     end

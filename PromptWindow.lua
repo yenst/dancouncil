@@ -12,6 +12,7 @@ ns.PromptWindow = PromptWindow
 
 local ML_WIDTH = 340
 local ML_ROW_H = 30
+local ML_FALLBACK = "DANCOUNCIL_START_COUNCIL"
 local BAR_WIDTH = 560
 local BAR_H = 36
 local BAR_GAP = 6
@@ -46,6 +47,7 @@ local mlSelected = {}
 local mlBoss = ""
 local mlIsMock = false
 local mlStartBtn
+local fallbackFrame
 
 local function countChecked()
     local n = 0
@@ -128,6 +130,7 @@ local function buildMLPrompt()
         return mlFrame
     end
     mlFrame = W.Window("DancouncilMLPrompt", ML_WIDTH, 160, "Start Council")
+    mlFrame:ClearAllPoints()
     mlFrame:SetPoint("TOP", UIParent, "TOP", 0, -140)
 
     local skipBtn = W.Button(mlFrame, "Skip", 74, 22, function()
@@ -153,14 +156,46 @@ local function buildMLPrompt()
 end
 
 function PromptWindow.CheckMLPrompt()
-    if mlFrame and mlFrame:IsShown() and not ns.MasterLoot.CanStartCouncil(mlIsMock) then
-        mlFrame:Hide()
+    local frame = PromptWindow.MLFrame()
+    if not frame or not frame:IsShown() or ns.MasterLoot.CanStartCouncil(mlIsMock) then return end
+    if fallbackFrame then StaticPopup_Hide(ML_FALLBACK) end
+    if mlFrame then mlFrame:Hide() end
+end
+
+local function showItemPicker()
+    buildMLPrompt()
+    refreshMLPrompt()
+    mlFrame:Show()
+end
+
+-- A skin or widget error must still leave the ML a way to confirm the drops.
+-- The native dialog starts all listed items and never auto-confirms.
+local function showNativePrompt()
+    if not StaticPopupDialogs or not StaticPopup_Show then return "popup unavailable" end
+    StaticPopupDialogs[ML_FALLBACK] = {
+        text = "Dancouncil\nStart a council for all listed items?\n\n%s",
+        button1 = "Start Council",
+        button2 = "Skip",
+        timeout = 0,
+        whileDead = true,
+        hideOnEscape = true,
+        OnAccept = function()
+            ns.MasterLoot.StartSession(mlBoss, mlItems, mlIsMock)
+        end,
+        OnHide = function() fallbackFrame = nil end,
+    }
+    local names = {}
+    for i, item in ipairs(mlItems) do
+        names[i] = item.link or item.name
     end
+    fallbackFrame = StaticPopup_Show(ML_FALLBACK, table.concat(names, "\n"))
+    if fallbackFrame then return "native prompt" end
+    return "popup unavailable"
 end
 
 function PromptWindow.ShowMLPrompt(boss, items, isMock)
-    if not ns.MasterLoot.CanStartCouncil(isMock) then return end
-    buildMLPrompt()
+    if not ns.MasterLoot.CanStartCouncil(isMock) then return "assignment changed" end
+    if fallbackFrame then StaticPopup_Hide(ML_FALLBACK) end
     mlBoss = boss or "Boss Loot"
     mlItems = items or {}
     mlSelected = {}
@@ -168,8 +203,11 @@ function PromptWindow.ShowMLPrompt(boss, items, isMock)
     for i = 1, #mlItems do
         mlSelected[i] = true
     end
-    refreshMLPrompt()
-    mlFrame:Show()
+    local ok, err = pcall(showItemPicker)
+    if ok and mlFrame:IsShown() then return "picker opened" end
+    if mlFrame then mlFrame:Hide() end
+    ns.Print("Start Council picker failed. " .. tostring(err or "Window hidden"))
+    return showNativePrompt()
 end
 
 -- Raider 1-Line Inline Loot Bars --------------------------------------------
@@ -528,6 +566,7 @@ end
 local pollFrame
 
 function PromptWindow.HideAll()
+    if fallbackFrame then StaticPopup_Hide(ML_FALLBACK) end
     if mlFrame then mlFrame:Hide() end
     if raiderFrame then raiderFrame:Hide() end
     if pollFrame then pollFrame:Hide() end
@@ -763,7 +802,7 @@ function PromptWindow.PollFrame()
 end
 
 function PromptWindow.MLFrame()
-    return mlFrame
+    return fallbackFrame or mlFrame
 end
 
 function PromptWindow.RaiderFrame()
