@@ -15,6 +15,7 @@ local LOOT_RETRIES = 10
 local DEFAULT_THRESHOLD = 3
 local LEGACY_ITEM_SLOT = 1
 local lootScan
+local lastLinkedLoot -- { boss, drops } survives closing the picker without starting council
 local rosterClasses = {}
 local pendingDE = {} -- [lootSlot] = active DE transfer awaiting LOOT_SLOT_CLEARED / fallback retry
 local deToken = 0
@@ -665,12 +666,36 @@ local function readDrops()
             if not info then
                 pending = true
             elseif info.quality >= threshold and not SKIP_ITEM_TYPES[info.typeID] then
+                info.link = link
                 info.lootSlot = slot
                 drops[#drops + 1] = info
             end
         end
     end
     return drops, pending
+end
+
+local function announceLoot(items)
+    if ns.Store.Setup().announceAwards == false then return false end
+    local send = (C_ChatInfo and C_ChatInfo.SendChatMessage) or SendChatMessage
+    if not send then return false end
+    for _, line in ipairs(ns.Session.LootChatLines(items)) do
+        if not pcall(send, line, "RAID") then
+            ns.Print("Could not post loot links in raid chat.")
+            return false
+        end
+    end
+    return true
+end
+
+local function announceCorpseLoot(boss, drops)
+    if lastLinkedLoot and lastLinkedLoot.boss == boss
+        and ns.Session.DropsAlreadyLinked(lastLinkedLoot.drops, drops) then
+        return
+    end
+    if announceLoot(drops) then
+        lastLinkedLoot = { boss = boss, drops = drops }
+    end
 end
 
 local function processDrops(items, scan)
@@ -691,6 +716,7 @@ local function processDrops(items, scan)
         ns.Refresh()
         return
     end
+    announceCorpseLoot(bossName, drops)
     scan.stage = "opening prompt"
     scan.stage = ns.PromptWindow.ShowMLPrompt(bossName, drops, false)
 end
@@ -744,6 +770,7 @@ function MasterLoot.OnLootClosed()
 end
 
 function MasterLoot.OnEncounterEnd(encounterName)
+    lastLinkedLoot = nil
     encounterName = readable(encounterName)
     if type(encounterName) == "string" and encounterName ~= "" then
         MasterLoot.lastBoss = encounterName
@@ -751,17 +778,6 @@ function MasterLoot.OnEncounterEnd(encounterName)
 end
 
 -- Session lifecycle ---------------------------------------------------------
-
-local function announceSessionLoot(session)
-    local send = (C_ChatInfo and C_ChatInfo.SendChatMessage) or SendChatMessage
-    if not send then return end
-    for _, line in ipairs(ns.Session.LootChatLines(session.items)) do
-        if not pcall(send, line, "RAID") then
-            ns.Print("Could not post loot links in raid chat. The council session is still active.")
-            return
-        end
-    end
-end
 
 local function processLocalRaiderItems()
     local s = ns.Session.active
@@ -804,7 +820,8 @@ function MasterLoot.StartSession(boss, items, isMock)
     })
     if not isMock then
         ns.Sync.BroadcastSessionStart(session)
-        if setup.announceAwards ~= false then announceSessionLoot(session) end
+        -- Only /dc add has no corpse scan. Wait for confirmation in that case.
+        if not session.items[1].lootSlot then announceLoot(session.items) end
     end
     processLocalRaiderItems()
     if ns.CouncilWindow and MasterLoot.IsPlayerCouncil() then

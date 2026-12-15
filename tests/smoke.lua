@@ -425,6 +425,7 @@ do
     GetLootMethod = function() return "master", nil, 1 end
     onEvent(ns.EventFrame, "LOOT_READY")
     check(not noStartPrompt(), "Raid unit index identifies assigned ML")
+    check(#chatSent == 1 and chatSent[1].ch == "RAID", "Only the assigned raid ML links loot on open")
     GetLootMethod = function() return "master", nil, 2 end
     onEvent(ns.EventFrame, "PARTY_LOOT_METHOD_CHANGED")
     check(noStartPrompt() and not ns.MasterLoot.StartSession("Test", drops, false),
@@ -435,6 +436,7 @@ do
     onEvent(ns.EventFrame, "GROUP_ROSTER_UPDATE")
     check(noStartPrompt(), "Leaving the raid dismisses the start prompt")
     IsInRaid = raid
+    chatSent = {}
 end
 
 -- /dc add uses the same confirmation as corpse loot, without a loot slot.
@@ -524,6 +526,7 @@ do
     C_Timer.After = function(_, fn) timers[#timers + 1] = fn end
     GetLootSlotType = function() return Enum.LootSlotType.Item end
     onEvent(ns.EventFrame, "LOOT_CLOSED")
+    chatSent = {}
     ns.HandleSlash("add " .. ring)
     check(prompt:IsShown(), "Native Master Looter can add linked items without raid indices")
     prompt:Hide()
@@ -532,6 +535,8 @@ do
     prompt:Hide()
     onEvent(ns.EventFrame, "LOOT_READY")
     check(prompt:IsShown(), "Native Master Looter gets the Forever loot prompt")
+    check(#chatSent == 1 and chatSent[1].msg == "[Dancouncil] " .. ring .. " " .. chest
+        and not ns.Session.active, "Both drops are linked before the ML chooses whether to start council")
     ns.HandleSlash("debug info")
     check(printed[#printed]:find("ML=true") and printed[#printed]:find("2 eligible")
         and printed[#printed]:find("prompt=true"), "Debug info explains live loot and prompt state")
@@ -541,6 +546,12 @@ do
     onEvent(ns.EventFrame, "LOOT_CLOSED")
     onEvent(ns.EventFrame, "LOOT_OPENED")
     check(ns.EventFrame._events.LOOT_OPENED and prompt:IsShown(), "LOOT_OPENED can populate the prompt by itself")
+    check(#chatSent == 1, "Paired loot events and reopening after Skip do not repeat raid links")
+    prompt:Hide()
+    onEvent(ns.EventFrame, "LOOT_CLOSED")
+    onEvent(ns.EventFrame, "ENCOUNTER_END", 1, "Nefarian")
+    onEvent(ns.EventFrame, "LOOT_OPENED")
+    check(#chatSent == 2, "A new encounter with identical drops posts on LOOT_OPENED alone")
     prompt:Hide()
     onEvent(ns.EventFrame, "LOOT_CLOSED")
     local oldDead, oldSecret, oldName = UnitIsDead, issecretvalue, UnitName
@@ -596,14 +607,16 @@ do
         fallback:Hide()
         StaticPopupDialogs[key].OnHide()
     end
+    onEvent(ns.EventFrame, "ENCOUNTER_END", 1, "Nefarian")
+    chatSent = {}
+    ns.Store.Setup().announceAwards = false
     onEvent(ns.EventFrame, "LOOT_READY")
     check(fallback and fallback:IsShown() and fallback:GetText():find("Votive Ring")
         and fallback:GetText():find("Ironoak Breastplate") and not ns.Session.active,
         "Native fallback lists both items and waits for confirmation on a widget failure")
-    ns.Store.Setup().announceAwards = false
     dialog.OnAccept()
     ns.Store.Setup().announceAwards = true
-    check(#chatSent == 1, "Raid Announcements toggle also controls item links")
+    check(#chatSent == 0, "Raid Announcements silences both loot opening and fallback confirmation")
     check(ns.Session.active and #ns.Session.active.items == 2 and ns.Session.active.items[2].lootSlot == 2,
         "Fallback confirmation starts both drops with their original slots")
     ns.MasterLoot.EndSession()
@@ -613,12 +626,14 @@ do
     onEvent(ns.EventFrame, "LOOT_CLOSED")
     GetItemInfo = function() return nil end
     onEvent(ns.EventFrame, "LOOT_READY")
+    check(#chatSent == 0, "Wait for cached items before linking loot")
     GetItemInfo = getItem
     if timers[1] then timers[1]() end
-    check(prompt:IsShown(), "Delayed item cache retries after LOOT_READY")
+    check(prompt:IsShown() and #chatSent == 1, "Delayed item cache retries and announces after LOOT_READY")
     prompt:Hide()
     onEvent(ns.EventFrame, "LOOT_CLOSED")
     timers = {}
+    onEvent(ns.EventFrame, "ENCOUNTER_END", 1, "Nefarian")
     GetItemInfo = function() return nil end
     onEvent(ns.EventFrame, "LOOT_READY")
     onEvent(ns.EventFrame, "LOOT_CLOSED")
@@ -629,6 +644,7 @@ do
     C_PartyInfo.GetLootMethod = function() return Enum.LootMethod.Masterlooter, 0, 1 end
     onEvent(ns.EventFrame, "LOOT_READY")
     check(not prompt:IsShown(), "Native non-ML result wins over stale roster indices")
+    check(#chatSent == 1, "Expired retries and non-ML scans stay silent")
     prompt:Hide()
     onEvent(ns.EventFrame, "LOOT_CLOSED")
     Enum, C_PartyInfo, IsMasterLooter = oldEnum, party, native
@@ -638,9 +654,13 @@ end
 
 -- Corpse-direct Master Loot flow --------------------------------------------
 
+chatSent = {}
 onEvent(ns.EventFrame, "LOOT_READY")
 local mlPrompt = ns.PromptWindow.MLFrame()
 check(mlPrompt and mlPrompt:IsShown(), "ML Start Prompt shown on boss corpse loot")
+check(#chatSent == 1 and chatSent[1].ch == "RAID"
+    and chatSent[1].msg == "[Dancouncil] " .. ITEM_DB[19379][2] .. " " .. ITEM_DB[19372][2],
+    "Opening the corpse links both eligible drops and excludes quest items")
 
 -- Start session directly with the 2 eligible drops (quest item was filtered)
 local session = ns.MasterLoot.StartSession("Nefarian", {
@@ -648,9 +668,7 @@ local session = ns.MasterLoot.StartSession("Nefarian", {
     { itemID = 19372, name = "Helm of Endless Rage", link = ITEM_DB[19372][2], quality = 4, ilvl = 74, equipLoc = "INVTYPE_HEAD", lootSlot = 2, typeID = 4, subTypeID = 4 },
 }, false)
 check(session ~= nil, "MasterLoot started session")
-check(#chatSent == 2 and chatSent[2].ch == "RAID"
-    and chatSent[2].msg == "[Dancouncil] " .. ITEM_DB[19379][2] .. " " .. ITEM_DB[19372][2],
-    "Only the selected council drops appear in one raid message")
+check(#chatSent == 1, "Starting council does not repeat corpse links")
 chatSent = {}
 check(session.roster["Talia Crest"].class == "MAGE" and session.roster["Aldric Vance"].class == "WARRIOR",
     "Raid roster uses class tokens from the second UnitClass result")
@@ -684,6 +702,7 @@ end
 
 -- Re-opening corpse must silently re-bind slots without re-showing ML Prompt
 mlPrompt:Hide()
+onEvent(ns.EventFrame, "LOOT_CLOSED")
 onEvent(ns.EventFrame, "LOOT_READY")
 check(not mlPrompt:IsShown(), "Re-opening corpse re-binds slots without re-prompting")
 check(#chatSent == 0, "Reopening loot and refreshing council do not repeat announcements")
@@ -887,9 +906,11 @@ local broadcast = ns.Sync.BroadcastHistoryEntry
 local sentHistory = false
 ns.Sync.BroadcastHistoryEntry = function() sentHistory = true end
 CORPSE_SLOTS = { ITEM_DB[16800][2] }
+local beforeAutoDE = #chatSent
 onEvent(ns.EventFrame, "LOOT_READY")
 onEvent(ns.EventFrame, "LOOT_SLOT_CLEARED", 1)
 check(#givenLoot == 4 and givenLoot[4].ci == 2, "Auto-DE still transfers eligible loot")
+check(#chatSent == beforeAutoDE, "Auto-DE drops stay out of raid links")
 check(not sentHistory and ns.Sync.HistoryDigest(g) == digest, "Auto-DE never stores or broadcasts a history entry")
 ns.Sync.BroadcastHistoryEntry = broadcast
 g.setup.autoDeQuality = 3
@@ -898,6 +919,31 @@ g.setup.autoDeQuality = 3
 ns.HandleSlash("settings")
 ns.HandleSlash("history")
 check(ns.HistoryWindow.Frame() and ns.HistoryWindow.Frame():IsShown(), "/dc history opens standalone History window")
+
+-- A 15-entry ledger used to put the thirteenth delete button over Settings.
+do
+    local original = g.history
+    g.history = {}
+    for i = 1, 15 do
+        ns.Store.AddHistoryEntry(g, { id = "entry-" .. i, time = mockNow - i, itemName = "Drop " .. i })
+    end
+    ns.HistoryWindow.Refresh()
+    local rows = {}
+    for _, button in ipairs(buttons) do
+        local row = button._parent
+        if row and row.delBtn == button and row.entry and row:IsShown() then
+            rows[#rows + 1] = row
+        end
+    end
+    check(#rows == 12 and rows[12].entry.id == "entry-12", "Twelve full history rows fit above the footer")
+    local list = rows[1]._parent
+    list:GetScript("OnMouseWheel")(list, -15)
+    check(rows[1].entry.id == "entry-4" and rows[12].entry.id == "entry-15",
+        "Scrolling reaches the oldest entry in the last full row")
+    g.history = original
+    ns.HistoryWindow.Refresh()
+    check(rows[1].entry == histAfterDE[1] and not rows[3]:IsShown(), "Shorter history clamps the scroll offset")
+end
 
 ns.HandleSlash("debug on")
 check(ns.Debug.IsActive(), "/dc debug on activates Debug Mode")

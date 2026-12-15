@@ -668,7 +668,8 @@ local function buildBottomSections(parent, y)
     annCb:SetPoint("TOPLEFT", parent, "TOPLEFT", leftX, y - 24)
     W.Tooltip(annCb, function(tip)
         tip:SetText("Raid Announcements")
-        tip:AddLine("Post session item links, rolls and awards in raid chat.")
+        tip:AddLine("Link eligible drops in raid chat when the Master Looter opens boss loot.")
+        tip:AddLine("Also announce confirmed manual items, rolls and awards.")
     end)
 
     local passCb = W.Toggle(parent, "Auto-Pass Unusable Gear",

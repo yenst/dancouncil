@@ -220,6 +220,13 @@ do
     local a = "|cffa335ee|Hitem:278519::::::::60:::::::|h[Votive Ring]|h|r"
     local b = "|cffa335ee|Hitem:278207::::::::60:::::::|h[Ironoak Breastplate]|h|r"
     local items = { { link = a }, { link = b }, { link = a }, { link = b } }
+    assertTrue(ns.Session.DropsAlreadyLinked(items, { items[2], items[1], items[3] }),
+        "Reordered remaining drops were already announced")
+    assertTrue(not ns.Session.DropsAlreadyLinked({ items[1], items[2] }, items),
+        "An extra copy is new loot")
+    local variant = { link = a:gsub(":60:", ":59:") }
+    assertTrue(not ns.Session.DropsAlreadyLinked(items, { variant }),
+        "A different link for the same item ID is new loot")
     local lines = ns.Session.LootChatLines(items)
     assertEq(#lines, 2, "Split a full chat line before the next hyperlink")
     assertEq(lines[1], "[Dancouncil] " .. a .. " " .. b .. " " .. a, "Keep drop order and duplicate items")

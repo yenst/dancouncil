@@ -11,8 +11,16 @@ ns.HistoryWindow = HistoryWindow
 local WIN_W = 660
 local WIN_H = 440
 local PAD = 12
+local BODY_PAD_Y = 8
+local SEARCH_H = 22
+local COLUMN_GAP = 8
+local COLUMN_H = 16
+local LIST_GAP = 2
 local ROW_H = 26
-local MAX_ROWS = 13
+-- WoW frames don't clip children, including the last row's delete button.
+local BODY_H = WIN_H - W.TITLE_BAR_HEIGHT - W.FOOTER_BAR_HEIGHT - 2 * BODY_PAD_Y
+local LIST_H = BODY_H - SEARCH_H - COLUMN_GAP - COLUMN_H - LIST_GAP
+local MAX_ROWS = math.floor(LIST_H / ROW_H)
 
 local win
 local rows = {}
@@ -189,17 +197,17 @@ local function buildWindow()
     end
 
     local body = CreateFrame("Frame", nil, win)
-    body:SetPoint("TOPLEFT", win, "TOPLEFT", PAD, -(W.TITLE_BAR_HEIGHT + 8))
-    body:SetPoint("BOTTOMRIGHT", win, "BOTTOMRIGHT", -PAD, W.FOOTER_BAR_HEIGHT + 8)
+    body:SetPoint("TOPLEFT", win, "TOPLEFT", PAD, -(W.TITLE_BAR_HEIGHT + BODY_PAD_Y))
+    body:SetPoint("BOTTOMRIGHT", win, "BOTTOMRIGHT", -PAD, W.FOOTER_BAR_HEIGHT + BODY_PAD_Y)
 
-    local search = W.InputBox(body, 250, 22, "Search item, winner, boss...", function(text)
+    local search = W.InputBox(body, 250, SEARCH_H, "Search item, winner, boss...", function(text)
         query = text
         scrollOffset = 0
         HistoryWindow.Refresh()
     end)
     search:SetPoint("TOPLEFT", 0, 0)
 
-    local csvBtn = W.Button(body, "Copy CSV", 84, 22, function()
+    local csvBtn = W.Button(body, "Copy CSV", 84, SEARCH_H, function()
         local g = ns.Store.Guild()
         local entries = ns.Store.SortedHistory(g, query)
         showCSVDialog(ns.Store.ToCSV(entries))
@@ -210,9 +218,9 @@ local function buildWindow()
     countText:SetPoint("RIGHT", csvBtn, "LEFT", -10, 0)
 
     local cols = CreateFrame("Frame", nil, body)
-    cols:SetPoint("TOPLEFT", search, "BOTTOMLEFT", 0, -8)
-    cols:SetPoint("TOPRIGHT", csvBtn, "BOTTOMRIGHT", 0, -8)
-    cols:SetHeight(16)
+    cols:SetPoint("TOPLEFT", search, "BOTTOMLEFT", 0, -COLUMN_GAP)
+    cols:SetPoint("TOPRIGHT", csvBtn, "BOTTOMRIGHT", 0, -COLUMN_GAP)
+    cols:SetHeight(COLUMN_H)
     local function colLbl(text, x)
         local l = W.Text(cols, 10, Theme.dim)
         l:SetPoint("LEFT", x, 0)
@@ -225,7 +233,7 @@ local function buildWindow()
     colLbl("DATE", 542)
 
     local list = CreateFrame("Frame", nil, body)
-    list:SetPoint("TOPLEFT", cols, "BOTTOMLEFT", 0, -2)
+    list:SetPoint("TOPLEFT", cols, "BOTTOMLEFT", 0, -LIST_GAP)
     list:SetPoint("BOTTOMRIGHT", body, "BOTTOMRIGHT", 0, 0)
     list:EnableMouseWheel(true)
     list:SetScript("OnMouseWheel", function(_, delta)

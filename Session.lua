@@ -86,6 +86,24 @@ function Session.End()
     Session.active = nil
 end
 
+-- Raid announcements --------------------------------------------------------
+
+-- A reopened corpse can have fewer drops in a different slot order. Count
+-- copies by full link so two identical drops still get two links.
+function Session.DropsAlreadyLinked(previous, drops)
+    local counts = {}
+    for _, item in ipairs(previous) do
+        local key = item.link or item.itemID
+        counts[key] = (counts[key] or 0) + 1
+    end
+    for _, item in ipairs(drops) do
+        local key = item.link or item.itemID
+        if not counts[key] or counts[key] == 0 then return false end
+        counts[key] = counts[key] - 1
+    end
+    return true
+end
+
 local function chatItem(item)
     local link = ns.ResolveItemLink(item)
     if link and #link <= RAID_CHAT_BYTES and link:find("|Hitem:", 1, true) then return link end
@@ -93,7 +111,7 @@ local function chatItem(item)
     return "Item " .. tostring(item.itemID)
 end
 
--- Pack selected drops in order. Never cut a hyperlink across messages.
+-- Pack drops in order. Never cut a hyperlink across messages.
 function Session.LootChatLines(items)
     local lines, line = {}, ""
     for _, item in ipairs(items) do

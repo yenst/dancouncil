@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.7 - 2026-12-15
+- Loot History shows 12 full rows and scrolls through the remaining entries. The last row and its delete button stay above the footer.
+- The Master Looter now links eligible drops in raid chat when opening boss loot. Starting council no longer repeats those links. Manual `/dc add` items still wait for confirmation.
+
 ## 1.0.6 - 2026-12-13
 - The Master Looter now links selected drops in raid chat when a live council session starts. The guild's **Raid Announcements** setting controls these links, rolls and awards.
 - Raiders can Ctrl-click an item icon or name to preview it in the Dressing Room. Shift-click still inserts the item link in chat.
