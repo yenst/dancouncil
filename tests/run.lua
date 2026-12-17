@@ -76,6 +76,16 @@ do
     _G.UnitGUID = nil
 end
 
+-- Local roulette preferences -----------------------------------------------
+do
+    local ns = newEnv()
+    local db = ns.Store.Init({ version = 2, settings = {} })
+    assertEq(db.settings.gnomeMode, false, "Existing players keep the original dancers")
+    db.settings.gnomeMode = true
+    assertTrue(ns.Store.Init(ns.DeepCopy(db)).settings.gnomeMode, "Gnome mode survives reload")
+    assertEq(ns.Store.Setup().gnomeMode, nil, "Dancers are a personal preference")
+end
+
 -- Personal whisper invites --------------------------------------------------
 do
     local ns = newEnv()

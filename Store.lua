@@ -61,6 +61,7 @@ local function defaultSettings()
         autoPass = false,
         inviteKeyword = "",
         pollSound = true,
+        gnomeMode = false,
         minimap = { hide = false },
         debugMode = false,
         debugRole = "ml", -- "ml" | "council" | "raider"

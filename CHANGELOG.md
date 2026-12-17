@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.10 - 2026-12-17
+- Open `/dc settings` and enable **Casino Royale Gnome Mode** under **Options** for dancing Winter Veil helpers, falling snow and red and green stage lights.
+- Gnome Mode is off by default and saved just for you. Switch it on or off mid-spin without interrupting the draw or changing what other players see.
+
 ## 1.0.9 - 2026-12-17
 - Casino Royale moves to a standalone round table with a floating ticket list. Drag the prize name to move the scene. The layout scales to fit your screen, including full 40-player draws.
 - A Tauren and a female orc dance under rotating mirror balls. Slams pulse the lights, spotlights converge during the final bounces, and gold confetti falls when the winner is revealed.

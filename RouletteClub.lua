@@ -7,6 +7,10 @@ ns.RouletteClub = Club
 local MEDIA = "Interface\\AddOns\\Dancouncil\\Media\\roulette\\"
 local GOLD, BLUE, VIOLET = { 1, .77, .35 }, { .24, .61, 1 }, { .81, .32, 1 }
 local DANCE, BLUFFWATCHER, ORC_FEMALE = 69, 2141, 1312
+-- Display IDs for Father Winter's Helper and Winter's Little Helper.
+local WINTER_HELPER, LITTLE_HELPER = 15660, 15663
+local HOLLY, CRIMSON = { .15, 1, .49 }, { 1, .13, .22 }
+local SNOW_TOP, SNOW_HEIGHT, SNOW_WIDTH = 142, 300, 144
 local FRAME_INTERVAL, PULSE, FINALE = 1 / 30, .32, 1.45
 local FLAKES, SPARKS = 42, 12
 local MIRROR_SPEED = 22
@@ -48,7 +52,6 @@ local function dancer(parent, side)
     model:EnableMouse(false)
     model:SetSize(Club.WING + 40, 266)
     move(model, parent, side * STAGE_X, -18)
-    model.clubDisplay = side < 0 and BLUFFWATCHER or ORC_FEMALE
     model.clubFacing = -side * .42
     model:SetScript("OnModelLoaded", function(self) pcall(dance, self) end)
     -- Some client builds only expose the model-loaded script.
@@ -90,6 +93,44 @@ local function wing(scene, side)
     return wingData
 end
 
+-- Swap only the scenery, preserving draw, slam and celebration clocks.
+function Club.SetGnomeMode(scene, enabled)
+    scene.gnomeMode = enabled
+    for _, w in ipairs(scene.wings) do
+        local tone = w.side < 0 and BLUE or VIOLET
+        local display = w.side < 0 and BLUFFWATCHER or ORC_FEMALE
+        if enabled then
+            tone = w.side < 0 and HOLLY or CRIMSON
+            display = w.side < 0 and WINTER_HELPER or LITTLE_HELPER
+        end
+        for _, light in ipairs({ w.floor, w.pool, w.mist, w.beam }) do
+            light:SetVertexColor(unpack(tone))
+        end
+        for _, star in ipairs(w.sparkles) do
+            if enabled then star:SetVertexColor(1, 1, 1) else star:SetVertexColor(unpack(GOLD)) end
+        end
+        if w.model then
+            w.model.clubDisplay = display
+            if not pcall(loadDancer, w.model) then w.model:Hide() end
+        end
+    end
+end
+
+local function sparkle(scene, w, time, phase, pulse)
+    for i, star in ipairs(w.sparkles) do
+        local a = phase + i * 2.4
+        if scene.gnomeMode then
+            local fall = (i * .618 + time * (.21 + i % 4 * .034)) % 1
+            local x = w.x + SNOW_WIDTH * ((i * 7 % SPARKS + .5) / SPARKS - .5)
+            move(star, scene, x + 12 * math.sin(a), SNOW_TOP - SNOW_HEIGHT * fall)
+            star:SetAlpha(math.sin(math.pi * fall) * (.75 + .25 * pulse))
+        else
+            move(star, scene, w.x + 82 * math.sin(a), 43 + 166 * math.cos(a * .5 + i))
+            star:SetAlpha((.5 + .5 * math.sin(3 * a))^4 * (.55 + .45 * pulse))
+        end
+    end
+end
+
 local function aim(beam, scene, x, angle, reach)
     beam:SetRotation(angle)
     move(beam, scene, x + reach * math.sin(angle), BALL_Y - reach * math.cos(angle))
@@ -113,11 +154,7 @@ local function lightWing(scene, w, time, pulse, finale)
     aim(w.beam, scene, w.x, .27 * math.sin(phase), 180)
     aim(w.gold, scene, w.x, -w.side * (.21 + .61 * finale) + .1 * math.cos(phase), 195)
     w.gold:SetAlpha(.24 + .43 * finale + .33 * pulse)
-    for i, star in ipairs(w.sparkles) do
-        local a = phase + i * 2.4
-        move(star, scene, w.x + 82 * math.sin(a), 43 + 166 * math.cos(a * .5 + i))
-        star:SetAlpha((.5 + .5 * math.sin(3 * a))^4 * (.55 + .45 * pulse))
-    end
+    sparkle(scene, w, time, phase, pulse)
 end
 
 local function rain(scene, t)
@@ -172,9 +209,7 @@ function Club.Start(scene, layout, elapsed)
     scene.clock, scene.nextFrame, scene.hit, scene.won = elapsed, elapsed, -PULSE, nil
     scene.drop, scene.bounces = layout.drop, layout.duration - layout.drop
     for _, foil in ipairs(scene.confetti) do foil:Hide() end
-    for _, w in ipairs(scene.wings) do
-        if w.model and not pcall(loadDancer, w.model) then w.model:Hide() end
-    end
+    Club.SetGnomeMode(scene, ns.db.settings.gnomeMode)
     update(scene, 0)
     scene:SetScript("OnUpdate", update)
 end

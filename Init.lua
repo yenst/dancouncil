@@ -4,7 +4,7 @@ local ADDON, ns = ...
 -- WoW Forever name & item helpers. Free of UI dependencies.
 ns.name = ADDON
 ns.TITLE = "Dancouncil"
-ns.VERSION = "1.0.9"
+ns.VERSION = "1.0.10"
 ns.ICON = "Interface\\AddOns\\Dancouncil\\Media\\icon"
 
 local listeners = {}

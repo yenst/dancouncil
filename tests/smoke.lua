@@ -767,6 +767,19 @@ do
     right.model._animation = nil
     right.model:GetScript("OnModelLoaded")(right.model)
     check(left.model._animation == 69 and right.model._animation == 69, "Dancing resumes after model streaming")
+    local clock = club.clock
+    local gnomeToggle
+    for _, button in ipairs(buttons) do
+        if button.label and button.label:GetText() == "Casino Royale Gnome Mode" then gnomeToggle = button end
+    end
+    check(gnomeToggle and not popup.gnome, "Gnome mode lives in settings only")
+    gnomeToggle:Click()
+    check(left.model._display == 15660 and right.model._display == 15663
+        and ns.db.settings.gnomeMode, "Gnome mode selects both Winter Veil helpers")
+    left.model._animation = nil
+    left.model:GetScript("OnModelLoaded")(left.model)
+    check(left.model._animation == 69 and right.model._animation == 69 and club.clock == clock
+        and session.spinning == spin, "Gnomes dance without restarting the draw")
     local initialUV = left.ball._uv[1]
     club:GetScript("OnUpdate")(club, .1)
     check(initialUV ~= left.ball._uv[1] and right.beam._rotation ~= 0, "Facets move and lights sweep")
@@ -850,6 +863,10 @@ do
     popup:GetScript("OnUpdate")(popup, 0.2)
     check(fx.wave._alpha > 0 and fx.stars[1]._alpha > 0 and fx.tile:GetWidth() > 64, "Prize bursts on landing")
     local nextSpin = ns.MasterLoot.Spin(1, spin.names)
+    check(left.model._display == 15660 and right.model._display == 15663, "Reroll keeps gnomes")
+    gnomeToggle:Click()
+    check(left.model._display == 2141 and right.model._display == 1312
+        and not ns.db.settings.gnomeMode, "Toggle restores nightclub")
     check(not fx.tile:IsShown() and fx.wave._alpha == 0 and fx.stars[1]._alpha == 0, "Reroll clears celebration")
     check(not ns.MasterLoot.CanAwardSpin(session.items[1], spin), "Superseded result cannot award")
     popup:Hide()

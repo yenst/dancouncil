@@ -646,6 +646,12 @@ local function reveal(spin)
     end)
 end
 
+function RouletteWindow.RefreshDancers()
+    if win and win:IsShown() then
+        Club.SetGnomeMode(win.club, ns.db.settings.gnomeMode)
+    end
+end
+
 function RouletteWindow.Show(item, spin, elapsed)
     if not win then build() end
     currentItem, currentSpin = item, spin

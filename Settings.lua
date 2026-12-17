@@ -15,7 +15,9 @@ local MAX_OPTIONS = 6
 local MAX_MEMBER_CHIPS = 8
 local MENU_ROW_H = 22
 local MAX_MENU_ROWS = 10
-local INVITE_ROW_OFFSET = 152
+local GNOME_ROW_OFFSET = 120
+local TIMEOUT_ROW_OFFSET = GNOME_ROW_OFFSET + 28
+local INVITE_ROW_OFFSET = TIMEOUT_ROW_OFFSET + 28
 local INVITE_LABEL_W = 106
 local INVITE_INPUT_W = 146
 local INVITE_INPUT_H = 22
@@ -693,7 +695,20 @@ local function buildBottomSections(parent, y)
         end)
     soundCb:SetPoint("TOPLEFT", parent, "TOPLEFT", leftX, y - 96)
 
-    makeDropdown(parent, leftX, y - 124, "Timeout:", 62, 160,
+    local gnomeCb = W.Toggle(parent, "Casino Royale Gnome Mode",
+        function() return ns.db and ns.db.settings.gnomeMode == true end,
+        function(enabled)
+            if not ns.db then return end
+            ns.db.settings.gnomeMode = enabled
+            ns.RouletteWindow.RefreshDancers()
+        end)
+    gnomeCb:SetPoint("TOPLEFT", parent, "TOPLEFT", leftX, y - GNOME_ROW_OFFSET)
+    W.Tooltip(gnomeCb, function(tip)
+        tip:SetText("Gnome Mode")
+        tip:AddLine("Show dancing Winter Veil helpers, snow and festive lights only on your screen.")
+    end)
+
+    makeDropdown(parent, leftX, y - TIMEOUT_ROW_OFFSET, "Timeout:", 62, 160,
         function() return TIMEOUT_CHOICES end,
         function() return tonumber(ns.Store.Setup().timeout) or 0 end,
         function(val)
@@ -832,6 +847,7 @@ local function buildBottomSections(parent, y)
         passCb:Update()
         mapCb:Update()
         soundCb:Update()
+        gnomeCb:Update()
         dbgCb:Update()
         logCb:Update()
 
