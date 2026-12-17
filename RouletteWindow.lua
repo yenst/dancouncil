@@ -2,12 +2,15 @@ local _, ns = ...
 
 -- Stationary raceway, moving rotor and independent ball for the shared draw.
 local W, Theme, Roulette = ns.W, ns.Theme, ns.Roulette
-local Effects = ns.RouletteEffects
+local Effects, Club = ns.RouletteEffects, ns.RouletteClub
 local MEDIA = "Interface\\AddOns\\Dancouncil\\Media\\roulette"
 local RouletteWindow = {}
 ns.RouletteWindow = RouletteWindow
 
 local WHEEL_WIDTH, HEIGHT = Roulette.TABLE_SIZE, 606
+local TABLE_CENTER = Club.WING + WHEEL_WIDTH / 2
+local PANEL_X = WHEEL_WIDTH + Club.WING * 2 + 12
+local PANEL_TOP = 26
 local RIM_RADIUS, RIM_LABEL_WIDTH, RIM_FONT_SIZE = 196, 66, 12
 local POINTER_RADIUS, POINTER_SIZE = 151, 22
 local HALF_TURN = math.pi
@@ -29,8 +32,13 @@ local win, currentItem, currentSpin, layout
 
 local function label(size, color, y)
     local text = W.Text(win.surface, size, color, "CENTER")
+    local shadow = win.surface:CreateTexture(nil, "BACKGROUND", nil, -1)
+    shadow:SetTexture(MEDIA .. "\\halo")
+    shadow:SetVertexColor(0, 0, 0, .97)
+    shadow:SetSize(WHEEL_WIDTH, 96)
+    shadow:SetPoint("CENTER", text)
     text:SetWidth(WHEEL_WIDTH - 24)
-    text:SetPoint("TOP", win, "TOPLEFT", WHEEL_WIDTH / 2, -y)
+    text:SetPoint("TOP", win, "TOPLEFT", TABLE_CENTER, -y)
     return text
 end
 
@@ -62,7 +70,7 @@ local lastSlam, knocks, lastSound, lastHit, lastHorn
 local recentHits = {}
 
 local function shiftTable(offset)
-    win.track:SetPoint("TOP", win, "TOPLEFT", WHEEL_WIDTH / 2, -TRACK_TOP + offset)
+    win.track:SetPoint("TOP", win, "TOPLEFT", TABLE_CENTER, -TRACK_TOP + offset)
 end
 
 local function createHand()
@@ -126,6 +134,7 @@ end
 local function impact(hand, now)
     hand.landed = true
     lastSlam = now
+    Club.Slam(win.club)
     if not PlaySoundFile then return end
     if not lastSound or now - lastSound >= SLAM_GAP then
         lastSound = now
@@ -322,10 +331,6 @@ local function releaseTable(self, button)
 end
 
 local function buildTable()
-    local cloth = win.surface:CreateTexture(nil, "BACKGROUND", nil, -2)
-    cloth:SetColorTexture(unpack(TABLE_COLOR))
-    cloth:SetPoint("TOPLEFT", 1, -W.TITLE_BAR_HEIGHT)
-    cloth:SetPoint("BOTTOMRIGHT", -1, W.FOOTER_BAR_HEIGHT)
     win.baize = sprite("baize", WHEEL_WIDTH, "BACKGROUND", 0)
     win.baize:SetPoint("CENTER", win.track)
     win.hands = {}
@@ -341,7 +346,7 @@ local function buildTable()
     win.hands[1]:Hide()
     win.slam = W.Button(win, SLAM_LABEL, 120, 24, function() slamTable() end)
     win.slam:SetTint(BRASS)
-    win.slam:SetPoint("BOTTOMRIGHT", -GUTTER, 5)
+    win.slam:SetPoint("TOP", win.panel, "BOTTOM", 0, -GUTTER)
     W.Tooltip(win.slam, function(tip)
         tip:SetText("Slam the table")
         tip:AddLine("Hold to raise your hand. Release to slam up to four times per second.", 1, 1, 1, true)
@@ -352,18 +357,19 @@ end
 
 local function buildList()
     win.tickets = {}
-    local line = W.Line(win.surface, { 0.84, 0.66, 0.38, 0.48 })
-    line:SetPoint("TOPLEFT", WHEEL_WIDTH + GUTTER, -LIST_TOP + 3)
-    line:SetPoint("TOPRIGHT", -GUTTER, -LIST_TOP + 3)
-    local rule = win.surface:CreateTexture(nil, "ARTWORK")
-    rule:SetColorTexture(0.78, 0.61, 0.34, 0.42)
-    rule:SetWidth(W.PixelSize(win))
-    rule:SetPoint("TOPLEFT", WHEEL_WIDTH, -W.TITLE_BAR_HEIGHT)
-    rule:SetPoint("BOTTOMLEFT", WHEEL_WIDTH, W.FOOTER_BAR_HEIGHT)
-    win.listTitle = W.Text(win.surface, 12, BRASS)
-    win.listTitle:SetPoint("TOPLEFT", WHEEL_WIDTH + GUTTER * 2, -39)
-    win.myTicket = W.Text(win.surface, 12, Theme.accent, "RIGHT")
-    win.myTicket:SetPoint("TOPRIGHT", -GUTTER * 2, -39)
+    win.panel = CreateFrame("Frame", nil, win)
+    win.panel:SetPoint("TOPLEFT", PANEL_X, -PANEL_TOP)
+    local cloth = win.panel:CreateTexture(nil, "BACKGROUND")
+    cloth:SetAllPoints()
+    cloth:SetColorTexture(unpack(TABLE_COLOR))
+    W.Border(win.panel, { .58, .44, .25, .85 })
+    local line = W.Line(win.panel, { .84, .66, .38, .48 })
+    line:SetPoint("TOPLEFT", GUTTER, -LIST_TOP + PANEL_TOP + 3)
+    line:SetPoint("TOPRIGHT", -GUTTER, -LIST_TOP + PANEL_TOP + 3)
+    win.listTitle = W.Text(win.panel, 12, BRASS)
+    win.listTitle:SetPoint("TOPLEFT", GUTTER, -10)
+    win.myTicket = W.Text(win.panel, 12, Theme.accent, "RIGHT")
+    win.myTicket:SetPoint("TOPRIGHT", -GUTTER, -10)
     win.highlight = win.surface:CreateTexture(nil, "BACKGROUND", nil, 1)
     win.marker = win.surface:CreateTexture(nil, "ARTWORK")
     win.marker:SetColorTexture(unpack(BRASS))
@@ -402,7 +408,10 @@ local function prepareTickets(names)
     local height = math.min(MAX_ROW_HEIGHT, math.floor(LIST_HEIGHT / rows))
     local me = ns.Sync.SelfName()
     local labels = Roulette.RimNames(names)
-    win:SetWidth(WHEEL_WIDTH + COLUMN_WIDTH * columns)
+    local width = PANEL_X + COLUMN_WIDTH * columns
+    win:SetWidth(width)
+    win.panel:SetSize(COLUMN_WIDTH * columns, LIST_TOP - PANEL_TOP + rows * height + GUTTER)
+    win:SetScale(math.min(1, UIParent:GetWidth() * .96 / width, UIParent:GetHeight() * .95 / HEIGHT))
     win.listTitle:SetText(string.format("Tickets (%d)", #names))
     win.myTicket:SetText("")
     for i, name in ipairs(names) do
@@ -413,7 +422,7 @@ local function prepareTickets(names)
         row.mine = name == me
         row:ClearAllPoints()
         row:SetSize(COLUMN_WIDTH - GUTTER * 2, height)
-        local x = WHEEL_WIDTH + GUTTER + math.floor((i - 1) / rows) * COLUMN_WIDTH
+        local x = PANEL_X + GUTTER + math.floor((i - 1) / rows) * COLUMN_WIDTH
         row:SetPoint("TOPLEFT", x, -LIST_TOP - ((i - 1) % rows) * height)
         local member = ns.Session.active.roster[name]
         row.class = ns.MasterLoot.ClassForName(name) or (member and member.class)
@@ -431,14 +440,36 @@ end
 
 -- Wheel ---------------------------------------------------------------------
 
+-- The transparent root only owns layout. The prize strip is the drag handle.
+local function createStage()
+    win = CreateFrame("Frame", "DancouncilRoulette", UIParent)
+    win:Hide()
+    win:SetSize(PANEL_X + COLUMN_WIDTH, HEIGHT)
+    win:SetPoint("CENTER")
+    win:SetFrameStrata("DIALOG")
+    win:SetClampedToScreen(true)
+    win:SetMovable(true)
+    win:SetToplevel(true)
+    if UISpecialFrames then table.insert(UISpecialFrames, "DancouncilRoulette") end
+    win.club = Club.Create(win, TABLE_CENTER)
+    local handle = CreateFrame("Frame", nil, win)
+    handle:SetSize(WHEEL_WIDTH, 32)
+    handle:SetPoint("TOP", win, "TOPLEFT", TABLE_CENTER, -17)
+    handle:EnableMouse(true)
+    handle:RegisterForDrag("LeftButton")
+    handle:SetScript("OnDragStart", function() win:StartMoving() end)
+    handle:SetScript("OnDragStop", function() win:StopMovingOrSizing() end)
+    win.close = W.GlyphButton(win, W.ICONS.close, "X", 22, 22, function() win:Hide() end, 12)
+    win.close:SetPoint("TOPRIGHT")
+end
+
 local function build()
-    win = W.Window("DancouncilRoulette", WHEEL_WIDTH + COLUMN_WIDTH, HEIGHT, "Casino Royale")
-    win:ClearAllPoints()
-    win:SetPoint("CENTER", UIParent, "CENTER", 0, 60)
+    createStage()
     -- EllesmereUI's shell can fade every texture directly on the window on
     -- a skin refresh. Keep the table, rotor and lighting on an unskinned child.
     win.surface = CreateFrame("Frame", nil, win)
     win.surface:SetAllPoints(win)
+    win.surface:SetFrameLevel((win:GetFrameLevel() or 0) + 3)
     win.surface:EnableMouse(false)
     win.pockets = {}
     buildList()
@@ -457,16 +488,17 @@ local function build()
     win.surface.track = win.track
     win.fx = Effects.Create(win.surface)
     win.playerName = label(19, Theme.text, 540)
-    win.status = W.Text(win.surface, 12, Theme.muted, "CENTER")
-    win.status:SetPoint("BOTTOM", 0, 10)
+    win.status = W.Text(win.surface, 12, Theme.text, "CENTER")
+    win.status:SetPoint("BOTTOM", win, "BOTTOMLEFT", TABLE_CENTER, 10)
     win.status:SetWidth(WHEEL_WIDTH - 160)
     win.award = W.Button(win, "Award to Winner", 158, 24, function()
         ns.MasterLoot.AwardSpin(currentItem, currentSpin)
     end)
     win.award:SetTint(BRASS)
-    win.award:SetPoint("BOTTOM", 0, 5)
+    win.award:SetPoint("BOTTOM", win, "BOTTOMLEFT", TABLE_CENTER, 5)
     win:HookScript("OnHide", function(self)
         self:SetScript("OnUpdate", nil)
+        Club.Stop(win.club)
         resetSlam()
     end)
 end
@@ -594,6 +626,7 @@ local function reveal(spin)
     win.showingResult = true
     paint(layout.duration)
     Effects.Reveal(win.fx, win)
+    Club.Reveal(win.club)
     win.pockets[layout.target + 1].face:SetVertexColor(Theme.accent[1], Theme.accent[2], Theme.accent[3])
     win.highlight:SetColorTexture(0.93, 0.78, 0.52, 0.25)
     local hex = win.tickets[spin.ticket].hex
@@ -636,6 +669,7 @@ function RouletteWindow.Show(item, spin, elapsed)
         paint(elapsed)
     end)
     win:Show()
+    Club.Start(win.club, layout, elapsed)
 end
 
 ns.OnRefresh(function()

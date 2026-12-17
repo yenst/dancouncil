@@ -32,14 +32,10 @@ sprite('baize',478,512,`<defs>${metal}
     <pattern id="weave" width="4" height="4" patternUnits="userSpaceOnUse">
         <path d="M0 1l1 -1M1 4l3 -3" stroke="#adf0cc" stroke-width=".6" opacity=".07"/>
     </pattern></defs>
-    <rect x="-239" y="-239" width="478" height="478" fill="url(#velvet)"/>
-    <rect x="-239" y="-239" width="478" height="478" fill="url(#weave)"/>`+
-    rings(234,brass,1,.65)+rings(230,brass,.6,.6)+rings(163,brass,.7,.5)+
-    repeat(120,(i,d)=>`<path d="M${point(230,i*d)}L${point(i%5?232:234,i*d)}" stroke="#e1bd79" stroke-width=".9" opacity=".55"/>`)+
-    repeat(4,i=>`<g transform="rotate(${i*90})" stroke="#d7b479" opacity=".65" fill="none">
-        <path d="M-228 -106V-206L-206 -228H-106M-223 -131V-190L-190 -223H-131" stroke-width=".85"/>
-        <path d="M-223 -223v12l12 -12Z M-205 -205l13 7 11 17 -17 -11Z" fill="#d7b479"/>
-        <path d="M-218 -178L-198 -158M-178 -218L-158 -198" stroke-width=".7"/></g>`))
+    <circle r="238" fill="url(#velvet)"/>
+    <circle r="238" fill="url(#weave)"/>`+
+    rings(235,brass,6,1)+rings(231,'#281309',2,1)+rings(229,brass,1,.75)+rings(163,brass,.7,.5)+
+    repeat(120,(i,d)=>`<path d="M${point(226,i*d)}L${point(i%5?228:230,i*d)}" stroke="#e1bd79" stroke-width=".9" opacity=".55"/>`))
 
 // Uniform TGA dimensions preserve the hub's centre of rotation in WoW.
 execFileSync('magick', ['assets/roulette-hub.png','-resize','512x512','-depth','8',

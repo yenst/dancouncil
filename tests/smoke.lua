@@ -184,6 +184,9 @@ local function makeObj(kind)
             elseif k == "GetScript" then return self._scripts[...]
             elseif k == "SetTexture" then self._texture = ...
             elseif k == "SetAllPoints" then self._anchor = ...
+            elseif k == "SetAnimation" then self._animation = ...
+            elseif k == "SetDisplayInfo" then self._display = ...
+            elseif k == "SetTexCoord" then self._uv = { ... }
             elseif k == "SetRotation" then self._rotation = ...
             elseif k == "SetScript" then local ev, fn = ...; self._scripts[ev] = fn
             elseif k == "HookScript" then
@@ -757,6 +760,16 @@ do
         if btn.text and btn.text:GetText() == "Spin (2)" then btn:Click() end
     end
     local spin, popup = session.spinning, DancouncilRoulette
+    local club = popup.club
+    local left, right = club.wings[1], club.wings[2]
+    check(left.model._display == 2141 and right.model._display == 1312 and left.model:IsShown()
+        and right.model:IsShown(), "Live Tauren and orc models flank the table")
+    right.model._animation = nil
+    right.model:GetScript("OnModelLoaded")(right.model)
+    check(left.model._animation == 69 and right.model._animation == 69, "Dancing resumes after model streaming")
+    local initialUV = left.ball._uv[1]
+    club:GetScript("OnUpdate")(club, .1)
+    check(initialUV ~= left.ball._uv[1] and right.beam._rotation ~= 0, "Facets move and lights sweep")
     check(spin and popup:IsShown() and #chatSent == before, "Wheel opens without announcing early")
     check(popup.tickets[1].number:GetText() == "1" and popup.tickets[1].name:GetText():find(spin.names[1], 1, true)
         and popup.tickets[2].name:GetText():find(spin.names[2], 1, true), "Roster lists the exact numbered tickets")
@@ -826,6 +839,9 @@ do
         and popup.playerName:GetText():find(ns.Theme.ClassHex(session.roster[spin.winner].class) .. "#" .. spin.ticket, 1, true),
         "Winning number retains its class color at reveal")
     check(#givenLoot == 0 and #chatSent == before + 1 and chatSent[#chatSent].ch == "RAID", "Announce without awarding")
+    check(club.confetti[1]:IsShown(), "Winner triggers confetti")
+    club:GetScript("OnUpdate")(club, 2)
+    check(not club.confetti[1]:IsShown() and left.model:IsShown(), "Dancers stay while ML decides")
     check(popup.award:IsShown() and not timers[9], "ML result awaits a decision")
     local soundCount = #playedSounds
     ns.Refresh()
@@ -837,7 +853,8 @@ do
     check(not fx.tile:IsShown() and fx.wave._alpha == 0 and fx.stars[1]._alpha == 0, "Reroll clears celebration")
     check(not ns.MasterLoot.CanAwardSpin(session.items[1], spin), "Superseded result cannot award")
     popup:Hide()
-    check(not popup:GetScript("OnUpdate"), "Closing stops the animation")
+    check(not popup:GetScript("OnUpdate") and not club:GetScript("OnUpdate")
+        and not right.model:IsShown(), "Closing stops wheel and stage animations")
     timers[nextSpin.duration]()
     check(#playedSounds == soundCount, "Hidden spin does not play result effects")
     check(#chatSent == before + 2 and not session.spinning, "Dismissing animation preserves result")
@@ -881,6 +898,7 @@ do
         and soundCountFor("hitmarker.ogg") == 0, "Held palm stays raised without a premature impact")
     GetCursorPosition = function() return 740, 330 end
     release(popup.handClip, "LeftButton")
+    check(club.hit == club.clock, "Slam lights are triggered on release")
     check(mine.x == -30 and mine.y == 15 and mine.tag:GetText() == ns.Sync.SelfName(),
         "Mouse-up uses scaled release coordinates and labels the sleeve")
     check(mine.landed and mine.pose == 2 and mine.art:IsShown() and not mine.poses[1]:IsShown()

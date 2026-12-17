@@ -25,6 +25,7 @@ Theme.lua
 Widgets.lua
 PromptWindow.lua
 RouletteEffects.lua
+RouletteClub.lua
 RouletteWindow.lua
 LootFlight.lua
 CouncilCelebration.lua

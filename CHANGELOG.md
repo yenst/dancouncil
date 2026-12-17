@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.9 - 2026-12-17
+- Casino Royale moves to a standalone round table with a floating ticket list. Drag the prize name to move the scene. The layout scales to fit your screen, including full 40-player draws.
+- A Tauren and a female orc dance under rotating mirror balls. Slams pulse the lights, spotlights converge during the final bounces, and gold confetti falls when the winner is revealed.
+- The draw odds, timing and Master Looter award controls are unchanged. Try it solo with `/dc test`.
+
 ## 1.0.8 - 2026-12-17
 - Council voting now shows vote squares, exact counts, your selection and response progress. Colored response badges, gear quality borders and item levels make candidates easier to compare. Blind votes stay hidden until you vote.
 - Awards trigger a gold burst in the council window. Winners see the item fly toward their backpack, even with council closed. Manual trades still need to be completed.
