@@ -2,7 +2,7 @@ local _, ns = ...
 
 -- Deterministic wheel geometry. Angles run clockwise from twelve o'clock.
 -- A ticket may own multiple pockets, always the same number as its peers.
-local Roulette = { MIN_SECONDS = 10, MAX_SECONDS = 20 }
+local Roulette = { MIN_SECONDS = 10, MAX_SECONDS = 20, TABLE_SIZE = 478 }
 ns.Roulette = Roulette
 
 local TAU = 2 * math.pi

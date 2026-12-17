@@ -25,6 +25,7 @@ local _, ns = ...
 --   RP                 raider response
 --   VT                 council vote
 --   CR                 Casino Royale: session:item:serial:time:ticket:count:duration:index=name;...
+--   TS                 table slam: session:spin serial[:x:y] in table units from centre
 --   AW                 ML award
 --   SX                 session end
 local Sync = {}
@@ -773,6 +774,13 @@ function Sync.BroadcastRolls(sessId, idx, rollsMap)
     end
 end
 
+-- Cosmetic reaction. Identity comes from the group channel, never the payload.
+function Sync.BroadcastSlam(sessId, serial, x, y)
+    local line = string.format("TS:%s:%s:%d", Sync.VERSION, ns.CleanField(sessId, 24), serial)
+    if x and y then line = string.format("%s:%d:%d", line, x, y) end
+    sendGroup(line, false)
+end
+
 function Sync.BroadcastSpin(sessId, idx, spin)
     for _, line in ipairs(Sync.EncodeSpin(sessId, idx, spin)) do
         sendGroup(line, true)
@@ -1011,6 +1019,21 @@ local function receiveSpin(rest, sender)
     if ns.MasterLoot then ns.MasterLoot.ShowSpin(idx, spin) end
 end
 
+local function receiveSlam(rest, sender)
+    local id, serial, point = rest:match("^([^:]+):(%d+)(.*)$")
+    local s = ns.Session.active
+    if not s or s.id ~= id or not s.spinning or s.spinning.serial ~= tonumber(serial) then return end
+    if sender == "" or Sync.IsMe(sender) or not ns.RouletteWindow then return end
+    -- Older clients and the footer button send a seat-based hit without a point.
+    if point == "" then return ns.RouletteWindow.Slam(sender) end
+    local x, y = point:match("^:(%-?%d+):(%-?%d+)$")
+    if not x then return end
+    x, y = tonumber(x), tonumber(y)
+    local limit = ns.Roulette.TABLE_SIZE / 2
+    if math.abs(x) > limit or math.abs(y) > limit then return end
+    ns.RouletteWindow.Slam(sender, x, y)
+end
+
 local function handleSessionLine(line, sender)
     local kind, ver, rest = line:match("^(%u%u):(%d+):(.*)$")
     if ver ~= Sync.VERSION then
@@ -1109,6 +1132,8 @@ local function handleSessionLine(line, sender)
             ns.Session.MarkAwarded(tonumber(idx), winner, reason, tonumber(when))
             ns.Refresh()
         end
+    elseif kind == "TS" then
+        receiveSlam(rest, cleanSender)
     elseif kind == "CR" then
         receiveSpin(rest, cleanSender)
     elseif kind == "RL" then

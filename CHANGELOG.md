@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.8 - 2026-12-17
+- Council voting now shows vote squares, exact counts, your selection and response progress. Colored response badges, gear quality borders and item levels make candidates easier to compare. Blind votes stay hidden until you vote.
+- Awards trigger a gold burst in the council window. Winners see the item fly toward their backpack, even with council closed. Manual trades still need to be completed.
+- Casino Royale gets a felt table, a walnut and brass wheel and numbered ticket chips. The wheel stays visible when EllesmereUI refreshes the window skin.
+- Anyone watching can hold and release on the table to slam it. The hand lands at the cursor with a name tag and hitmarker. Slams have a 250 ms cooldown and never change the draw. Three different players slamming within 0.6 seconds trigger a short air horn.
+- Update together to see each other's aimed slams. Try it solo with `/dc test`.
+
 ## 1.0.7 - 2026-12-15
 - Loot History shows 12 full rows and scrolls through the remaining entries. The last row and its delete button stay above the footer.
 - The Master Looter now links eligible drops in raid chat when opening boss loot. Starting council no longer repeats those links. Manual `/dc add` items still wait for confirmation.

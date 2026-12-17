@@ -518,6 +518,32 @@ do
     for _, line in ipairs(packets) do receive(line, "Aldric Vance") end
     assertEq(remote.spin, original, "Ignore replayed spin")
 
+    local reactions = {}
+    peerB.RouletteWindow = { Slam = function(sender, x, y)
+        reactions[#reactions + 1] = { sender = sender, x = x, y = y }
+    end }
+    peerB.Session.active.spinning = original
+    local isRaid = IsInRaid
+    IsInRaid = function() return true end
+    peerA.Sync.BroadcastSlam("raid-1", original.serial, -183, 0)
+    peerA.Sync.BroadcastSlam("raid-1", original.serial)
+    IsInRaid = isRaid
+    flushBus()
+    assertEq(reactions[1].sender, "Aldric Vance", "Table slam uses the group sender")
+    assertEq(reactions[1].x, -183, "Aimed slam shares signed horizontal position")
+    assertEq(reactions[1].y, 0, "Aimed slam preserves zero")
+    assertEq(reactions[2].x, nil, "Legacy slams have no coordinates")
+    receive("TS:2:raid-1:1:0:-240", "Soren Hale")
+    receive("TS:2:raid-1:1:240:50", "Soren Hale")
+    receive("TS:2:raid-1:1:50", "Soren Hale")
+    receive("TS:2:raid-1:1", "Talia Crest")
+    receive("TS:2:raid-1:2", "Soren Hale")
+    receive("TS:2:raid-2:1", "Soren Hale")
+    peerB.Session.active.spinning = nil
+    receive("TS:2:raid-1:1", "Soren Hale")
+    assertEq(#reactions, 2, "Reject echoes, invalid points and reactions outside the active draw")
+    peerB.RouletteWindow = nil
+
     local awLine = peerA.Sync.EncodeAward("raid-1", 1, "Talia Crest", "Mega BiS", 5100)
     peerB.Sync.OnAddonMessage(peerB.Sync.PREFIX, awLine, "RAID", "Aldric Vance")
     assertEq(peerB.Session.active.items[1].awardedTo, "Talia Crest", "Award received by peer")

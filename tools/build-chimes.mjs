@@ -30,3 +30,28 @@ climb.forEach((f,i)=>save('note'+(i+1),.43,t=>.135*bell(t,f,8)+.065*bell(t,f/2,1
 const chord = [196,392,493.88,587.33,783.99,987.77,1174.66,1567.98]
 save('win',1.85,t=>chord.reduce((sum,f,i)=>sum+.115*bell(t-i*.047,f,2.7),0)
     + .21 * Math.sin(tau*(98*t + 1.6*(1-Math.exp(-t*26)))) * Math.exp(-t*10))
+
+// Palm strike on felt over a resonant wooden cabinet. Seeded noise for the attack.
+let seed = 41
+save('slam', .43, t => {
+    seed = (1664525 * seed + 1013904223) >>> 0
+    const slap = (seed / 2147483648 - 1) * Math.exp(-t * 160)
+    const body = Math.sin(tau * (83 * t + .75 * (1 - Math.exp(-t * 70))))
+    const wood = Math.sin(tau * 178 * t) + .4 * Math.sin(tau * 311 * t)
+    return (1 - Math.exp(-t * 1300)) * (.3 * slap + .54 * body * Math.exp(-t * 15)
+        + .18 * wood * Math.exp(-t * 27))
+})
+
+// User391915396, Hitmarker Sound Effect (CC0), https://freesound.org/s/570335/
+execFileSync('ffmpeg', ['-v','error','-y','-i','assets/hitmarker.mp3','-af','atrim=end=0.15',
+    '-ar','44100','-ac','1','-c:a','libvorbis','-q:a','7','Media/roulette/hitmarker.ogg'])
+
+// Brief two-reed air horn for a group slam.
+save('airhorn', .48, t => {
+    const reed = f => {
+        const phase = tau * f * (t + .0021 * Math.exp(-55 * t) - .023 * t * t)
+        return Math.tanh(2.4 * Math.sin(phase)) + .3 * Math.sin(2 * phase)
+    }
+    const envelope = (1 - Math.exp(-t * 95)) * Math.exp(-Math.max(0, t - .22) * 17)
+    return .14 * envelope * (reed(349.23) + reed(440))
+})

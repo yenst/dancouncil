@@ -193,7 +193,12 @@ local function makeObj(kind)
                     if prev then prev(...) end
                     fn(...)
                 end
-            elseif k == "CreateTexture" then return makeObj("Texture")
+            elseif k == "CreateTexture" then
+                local texture = makeObj("Texture")
+                texture._parent = self
+                self._textures = self._textures or {}
+                self._textures[#self._textures + 1] = texture
+                return texture
             elseif k == "CreateFontString" then
                 local label = makeObj("FontString")
                 self._labels = self._labels or {}
@@ -763,8 +768,18 @@ do
     end
     check(matchesClass(popup.tickets[1].number, 1) and matchesClass(popup.tickets[2].number, 2),
         "Ticket numbers match each player's class")
+    -- EllesmereUI refreshes shell art by fading unprotected textures on the
+    -- window itself. Text and textures belonging to child frames survive.
+    for _, texture in ipairs(popup._textures or {}) do texture:SetAlpha(0) end
+    for _, texture in ipairs({ popup.baize, popup.track, popup.wheel, popup.ball, popup.gloss,
+        popup.pockets[1].face, popup.pockets[1].edge, popup.highlight }) do
+        check(texture._alpha ~= 0 and texture:IsShown(), "Roulette artwork remains visible after shell fade")
+    end
     local colored = 0
-    for _, label in ipairs(popup._labels) do
+    check(popup.surface._parent == popup and popup.baize._parent == popup.surface
+        and popup.track._parent == popup.surface and popup.wheel._parent == popup.surface
+        and popup.fx.glow._parent == popup.surface, "Table and wheel survive shell texture stripping")
+    for _, label in ipairs(popup.surface._labels) do
         local ticket = tonumber(label:GetText())
         if ticket and matchesClass(label, ticket) then colored = colored + 1 end
     end
@@ -829,11 +844,83 @@ do
     -- A receiving raider joins a delayed draw without echoing the ML's raid chat.
     local previousML = session.ml
     session.ml = "Talia Crest"
-    local remote = { names = spin.names, ticket = 2, serial = 3, duration = 19, startedAt = mockNow - 2 }
+    local remote = { names = { "Guest One", "Guest Two" }, ticket = 2, serial = 3, duration = 19, startedAt = mockNow - 2 }
     local line = ns.Sync.EncodeSpin(session.id, 1, remote)[1]
     ns.Sync.OnAddonMessage(ns.Sync.PREFIX, line, "RAID", session.ml)
     check(popup:IsShown() and session.spinning.ticket == 2, "Raid packet opens the same draw")
+    check(popup.myTicket:GetText() == "" and popup.slam:IsShown(), "A spectator without a ticket gets a slam button")
+    local oldTime = GetTime
+    local now = 100
+    GetTime = function() return now end
+    local function knock()
+        ns.Sync.OnAddonMessage(ns.Sync.PREFIX, "TS:2:" .. session.id .. ":3", "RAID", "Talia Crest")
+    end
+    local function advance(seconds)
+        now = now + seconds
+        popup:GetScript("OnUpdate")(popup, seconds)
+    end
+    local function soundCountFor(name)
+        local count = 0
+        for _, sound in ipairs(playedSounds) do
+            if sound.path:find(name, 1, true) and sound.channel == "SFX" then count = count + 1 end
+        end
+        return count
+    end
+    local beforeHit = soundCountFor("slam.ogg")
+    local cursor = GetCursorPosition
+    GetCursorPosition = function() return 720, 340 end
+    popup.handClip.GetCenter = function() return 400, 150 end
+    popup.handClip.GetEffectiveScale = function() return 2 end
+    local press = popup.handClip:GetScript("OnMouseDown")
+    local release = popup.handClip:GetScript("OnMouseUp")
+    local mine = popup.hands[1]
+    check(not mine:IsShown() and mine.poses[2]._texture:find("hand2.tga"), "Palm is preloaded before first click")
+    press(popup.handClip, "LeftButton")
+    advance(0.35)
+    check(mine.held and mine.pose == 1 and not mine.landed and mine.art:IsShown()
+        and soundCountFor("hitmarker.ogg") == 0, "Held palm stays raised without a premature impact")
+    GetCursorPosition = function() return 740, 330 end
+    release(popup.handClip, "LeftButton")
+    check(mine.x == -30 and mine.y == 15 and mine.tag:GetText() == ns.Sync.SelfName(),
+        "Mouse-up uses scaled release coordinates and labels the sleeve")
+    check(mine.landed and mine.pose == 2 and mine.art:IsShown() and not mine.poses[1]:IsShown()
+        and mine.hit._alpha == 1 and soundCountFor("hitmarker.ogg") == 1, "Release shows palm and plays hitmarker synchronously")
+    knock()
+    local remoteHand = popup.hands[2]
+    local angle = remoteHand.angle
+    check(remoteHand.pose == 0 and not remoteHand.landed and mine.angle ~= angle, "Remote hand enters from another seat")
+    advance(0.06)
+    check(remoteHand.pose == 1 and not remoteHand.landed, "Remote fingers extend on approach")
+    advance(0.04)
+    check(remoteHand.pose == 2 and remoteHand.ripple._alpha > 0 and remoteHand.tag:GetText() == "Talia Crest"
+        and remoteHand.hit._alpha > 0 and soundCountFor("slam.ogg") == beforeHit + 1, "Nearby slams share the thump")
+    knock()
+    check(not popup.hands[3], "Repeated remote packets respect cooldown")
+    advance(0.14)
+    check(popup.slam.disabled and remoteHand.pose == 1, "Cooldown still active after 240 ms")
+    advance(0.02)
+    check(not popup.slam.disabled and session.spinning.ticket == 2, "Ready after a quarter second without changing the ticket")
+    local markers = soundCountFor("hitmarker.ogg")
+    press(popup.handClip, "LeftButton")
+    release(popup.handClip, "LeftButton")
+    check(mine.landed and soundCountFor("hitmarker.ogg") == markers + 1 and soundCountFor("airhorn.ogg") == 0,
+        "An instant tap hits without a frame delay and one player cannot trigger a group horn")
+    ns.Sync.OnAddonMessage(ns.Sync.PREFIX, "TS:2:" .. session.id .. ":3:239:-239", "RAID", "Soren Hale")
+    local third = popup.hands[3]
+    check(third.x == 239 and third.y == -239 and third.dx < 0 and third.dy > 0,
+        "Corner impact keeps the cuff on the felt")
+    advance(0.12)
+    check(soundCountFor("airhorn.ogg") == 1, "Three distinct players trigger one horn")
+    advance(0.25)
+    check(not remoteHand:IsShown() and not mine:IsShown() and not third:IsShown(), "All sleeves leave the table")
+    knock()
+    check(remoteHand.angle == angle and remoteHand:IsShown(), "Repeat slams use the same seat")
+    popup.slam:Click()
+    check(mine:IsShown() and mine.landed and mine.x ~= -30, "Footer shortcut lands immediately")
+    GetCursorPosition = cursor
+    GetTime = oldTime
     timers[remote.duration - 2]()
+    check(not popup.slam:IsShown() and not mine:IsShown() and not remoteHand:IsShown(), "Reveal clears table reactions")
     check(popup.playerName:GetText():find(remote.names[2], 1, true) and #chatSent == before + 2,
         "Remote reveal accounts for queue delay without repeating raid chat")
     check(not popup.award:IsShown(), "Remote raider cannot award")
