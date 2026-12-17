@@ -170,7 +170,7 @@ local function makeObj(kind)
             elseif k == "GetWidth" then return self._w
             elseif k == "GetHeight" then return self._h
             elseif k == "GetEffectiveScale" then return 1
-            elseif k == "SetTextColor" then self._color = { ... }
+            elseif k == "SetTextColor" or k == "SetColorTexture" then self._color = { ... }
             elseif k == "SetText" then self._text = tostring((...) or "")
             elseif k == "GetText" then return self._text
             elseif k == "GetFont" then return "Fonts\\FRIZQT__.TTF"
@@ -692,6 +692,16 @@ do
         end
     end
     check(#rows == 10 and rows[#rows].candName == "Player 10", "Ten complete rows fit above the council footer")
+    local bar = rows[1]._parent._parent
+    local progress
+    for _, btn in ipairs(buttons) do
+        if btn.glyphTex and btn._parent._parent == bar then
+            for _, label in ipairs(btn._parent._labels) do
+                if label:GetText():find("0/40", 1, true) then progress = label end
+            end
+        end
+    end
+    check(progress and progress:IsShown(), "Response progress includes offscreen candidates")
     local list = rows[1]._parent
     list:GetScript("OnMouseWheel")(list, -40)
     check(rows[1].candName == "Player 31" and rows[#rows].candName == "Player 40",
@@ -868,8 +878,72 @@ check(not ns.MasterLoot.PlayPollSound(), "Disabling Raid Poll Voice Cue suppress
 ns.db.settings.pollSound = true
 ns.MasterLoot.CastPollVote(1, "Talia Crest")
 ns.MasterLoot.ClosePoll(1)
+do
+    local session = ns.Session.active
+    local blind = session.blindVoting
+    session.blindVoting = true
+    local votes = session.items[1].votes
+    votes["Talia Crest"] = "Aldric Vance"
+    ns.CouncilWindow.Refresh()
+    local vote
+    for _, btn in ipairs(buttons) do
+        if btn.squares and btn._parent.candName == "Aldric Vance" then vote = btn end
+    end
+    check(vote.text:GetText() == "?" and not vote.squares[1]:IsShown(), "Blind voting hides the tally")
+    local row = vote._parent
+    local gear = row.gear[1]
+    check(gear:IsShown() and gear.level:GetText() == "66"
+        and gear.tile.bgFrame.border.top._color[1] == ns.Theme.QualityBorderColor(4),
+        "Equipped gear shows item level and epic border")
+    local award = row.awardBtn
+    award:GetScript("OnEnter")(award)
+    check(row.hoverWash:IsShown() and award._alpha == 1, "Hover lights the row and Award button")
+    award:GetScript("OnLeave")(award)
+    check(not row.hoverWash:IsShown() and award._alpha < 1, "Award button dims on leave")
+    check(vote._parent.responseBg:IsShown(), "Response has a tinted background")
+    vote:Click()
+    ns.CouncilWindow.Refresh()
+    check(row.voteStrip:IsShown() and vote.selected and vote.text:GetText() == "2" and vote.squares[2]:IsShown()
+        and vote.squares[2]._color[1] == ns.Theme.accent[1]
+        and vote.squares[3]._color[1] == ns.Theme.borderControl[1], "Click reveals two filled squares and one empty")
+    votes.PeerA, votes.PeerB = "Aldric Vance", "Aldric Vance"
+    ns.CouncilWindow.Refresh()
+    check(vote.text:GetText() == "4" and vote.squares[3]._color[1] == ns.Theme.accent[1],
+        "Vote count stays exact beyond three squares")
+    vote:Click()
+    ns.CouncilWindow.Refresh()
+    check(not row.voteStrip:IsShown() and not vote.selected and not vote.squares[3]:IsShown() and vote.text:GetText() == "?",
+        "Withdrawing a blind vote hides the tally again")
+    votes.PeerA, votes.PeerB, votes["Talia Crest"] = nil, nil, nil
+    session.blindVoting = blind
+end
 ns.MasterLoot.ToggleVote(1, "Aldric Vance")
+local playAward, banner, reveals = ns.CouncilCelebration.Play, nil, 0
+ns.CouncilCelebration.Play = function(parent, name)
+    reveals = reveals + 1
+    banner = playAward(parent, name)
+    return banner
+end
 local awarded = ns.MasterLoot.AwardItem(1, "Talia Crest")
+ns.CouncilWindow.Refresh()
+check(reveals == 1 and banner:IsShown() and banner.winner:GetText() == "Talia Crest",
+    "Award reveals the winner once across refreshes")
+banner:GetScript("OnUpdate")(banner, 0.3)
+check(banner.winner._alpha == 1 and banner.sparks[1][1]._alpha > 0, "Gold burst reveals the winner")
+session.selectedIdx = 2
+ns.CouncilWindow.Refresh()
+check(not banner:IsShown() and not banner:GetScript("OnUpdate"), "Switching tabs stops the award animation")
+session.selectedIdx = 1
+ns.CouncilWindow.Refresh()
+check(reveals == 1, "Revisiting an awarded item does not replay the burst")
+session.selectedIdx = 2
+ns.CouncilWindow.Refresh()
+local other = session.items[2]
+other.awardedTo, other.awardReason = "Guild Bank", "Bank"
+ns.CouncilWindow.Refresh()
+other.awardedTo, other.awardReason = nil, nil
+ns.CouncilWindow.Refresh()
+check(reveals == 1, "Guild Bank skips the celebration")
 check(awarded, "AwardItem succeeded")
 check(#givenLoot == 1 and givenLoot[1].slot == 1 and givenLoot[1].ci == 2, "GiveMasterLoot called with slot 1, candidate 2 (Talia)")
 check(#chatSent == 4 and chatSent[1].ch == "RAID" and chatSent[4].ch == "RAID"
@@ -891,6 +965,8 @@ check(#givenLoot == 2 and givenLoot[2].slot == 2 and givenLoot[2].ci == 2, "DE q
 onEvent(ns.EventFrame, "UI_ERROR_MESSAGE", 1, "That player's inventory is full.")
 check(#givenLoot == 3 and givenLoot[3].slot == 2 and givenLoot[3].ci == 1, "DE queue retries #3 (Aldric) after bags-full error")
 onEvent(ns.EventFrame, "LOOT_SLOT_CLEARED", 2)
+check(reveals == 1, "Disenchant skips the celebration")
+ns.CouncilCelebration.Play = playAward
 local histAfterDE = ns.Store.SortedHistory(ns.Store.Guild())
 check(#histAfterDE == 2 and histAfterDE[1].winner == "Aldric Vance" and histAfterDE[1].response == "Disenchant", "DE award recorded to #3 fallback winner on LOOT_SLOT_CLEARED")
 
@@ -1005,6 +1081,52 @@ do
     check(s.items[1].awardedTo == spin.winner and s.items[1].awardReason == "Casino Royale"
         and not s.items[2].awardedTo and not popup:IsShown(), "Award recorded and result dismissed")
     C_Timer.After = after
+end
+
+-- Remote awards reach ordinary raiders even with no visible council.
+do
+    ns.CouncilWindow.Frame():Hide()
+    local fx = ns.LootFlight
+    if fx and fx:IsShown() then fx:GetScript("OnUpdate")(fx, 3) end
+    UIParent:SetSize(1280, 720)
+    local button = makeObj("Button")
+    button.IsVisible = function() return true end
+    button.GetCenter = function() return 400, 40 end
+    button.GetEffectiveScale = function() return 2 end
+    _G.MainMenuBarBackpackButton = button
+    local raid = ns.Session.Start({
+        id = "flight", ml = "Talia Crest", items = {
+            { itemID = 19372, name = "Helm" }, { itemID = 19379, name = "Tear" },
+            { itemID = 19379, name = "Tear" }, { itemID = 19379, name = "Tear" },
+        },
+    })
+    local function award(idx, winner, reason)
+        local line = ns.Sync.EncodeAward(raid.id, idx, winner, reason, mockNow)
+        ns.Sync.OnAddonMessage(ns.Sync.PREFIX, line, "RAID", raid.ml)
+    end
+    local me = ns.Sync.SelfName()
+    award(1, raid.ml, "BiS")
+    award(2, me, "Disenchant")
+    check(not ns.LootFlight or not ns.LootFlight:IsShown(), "Other winners and DE do not trigger personal loot")
+    award(3, me, "BiS")
+    fx = ns.LootFlight
+    check(fx and fx:IsShown() and fx.name:GetText():find("Tear") and not fx.bag:IsShown()
+        and fx.destX == 800 and fx.destY == 80, "Remote award targets scaled backpack on an unselected item")
+    local tick = fx:GetScript("OnUpdate")
+    tick(fx, 1.5)
+    check(fx.tile:GetWidth() < 62 and fx.trail[1]._alpha > 0, "Flying loot shrinks and trails sparks")
+    award(3, me, "BiS")
+    award(4, me, "BiS")
+    check(fx.elapsed == 1.5, "Rapid awards do not restart the first flight")
+    tick(fx, 0.5)
+    check(fx.wave._alpha > 0, "Backpack pulses on arrival")
+    _G.MainMenuBarBackpackButton = nil
+    ns.Session.End()
+    ns.Refresh()
+    tick(fx, 1)
+    check(fx:IsShown() and fx.elapsed == 0 and fx.bag:IsShown(), "Second identical drop uses fallback bag after session ends")
+    tick(fx, 3)
+    check(not fx:IsShown() and not fx:GetScript("OnUpdate"), "No duplicate flight or lingering update handler")
 end
 
 print(string.format("Smoke tests: %d passed, %d failed", passed, failed))

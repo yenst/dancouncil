@@ -26,6 +26,8 @@ Widgets.lua
 PromptWindow.lua
 RouletteEffects.lua
 RouletteWindow.lua
+LootFlight.lua
+CouncilCelebration.lua
 CouncilWindow.lua
 HistoryWindow.lua
 Settings.lua

@@ -1,7 +1,7 @@
 local _, ns = ...
 
 -- Dedicated Council / Voting window (/dc) with Marketplace-style loot item
--- icon tabs docked along the outer left edge and bare-bones candidate rows.
+-- icon tabs docked along the outer left edge and interactive candidate rows.
 local Theme = ns.Theme
 local W = ns.W
 
@@ -18,10 +18,25 @@ local ACTION_BUTTON_SIZE = 26
 local ACTION_GLYPH_SIZE = 18
 local BODY_PAD_Y = 8
 local ITEM_BAR_H = 40
+local ITEM_ICON_SIZE = 34
+local META_WIDTH = 230
+local PROGRESS_X = 386
+local HEADER_TEXT_WIDTH = PROGRESS_X - ITEM_ICON_SIZE - 16
+local GEAR_SIZE = 17
+local GEAR_SPACING = 24
+local GEAR_LEVEL_SIZE = 9
+local VOTE_STRIP_WIDTH = 3
+local AWARD_IDLE_ALPHA = 0.65
 local COLUMN_GAP = 6
 local COLUMN_H = 16
 local LIST_GAP = 2
 local CAND_ROW_H = 28
+local VOTE_SQUARES = 3
+local SQUARE_SIZE = 9
+local SQUARE_GAP = 3
+local VOTE_INSET = 5
+local VOTE_HEIGHT = 20
+local RESPONSE_ALPHA = 0.16
 -- WoW frames don't clip children. Only create rows that fit above the footer.
 local BODY_H = WIN_H - W.TITLE_BAR_HEIGHT - W.FOOTER_BAR_HEIGHT - 2 * BODY_PAD_Y
 local LIST_H = BODY_H - ITEM_BAR_H - COLUMN_GAP - COLUMN_H - LIST_GAP
@@ -83,6 +98,115 @@ end
 
 -- Candidate rows ------------------------------------------------------------
 
+local function addVoteSquares(btn)
+    btn.squares = {}
+    for i = 1, VOTE_SQUARES do
+        local square = btn:CreateTexture(nil, "ARTWORK")
+        square:SetSize(SQUARE_SIZE, SQUARE_SIZE)
+        square:SetPoint("LEFT", VOTE_INSET + (i - 1) * (SQUARE_SIZE + SQUARE_GAP), 0)
+        btn.squares[i] = square
+    end
+end
+
+local function refreshVoteButton(btn, data)
+    btn:SetSelected(data.votedByMe)
+    for i, square in ipairs(btn.squares) do
+        square:SetShown(data.votesVisible)
+        local color = Theme.borderControl
+        if i <= data.votes then color = Theme.accent end
+        square:SetColorTexture(unpack(color))
+    end
+
+    btn.text:ClearAllPoints()
+    if not data.votesVisible then
+        btn.text:SetPoint("CENTER")
+        btn:SetLabel("?")
+        return
+    end
+    -- The squares are a quick tally. The number remains exact beyond three.
+    btn.text:SetPoint("RIGHT", -VOTE_INSET, 0)
+    btn:SetLabel(tostring(data.votes))
+end
+
+local function refreshResponse(row, data)
+    row.responseBg:SetShown(data.response ~= nil)
+    if data.response then
+        local hex = ns.ColorToHex(data.response.color)
+        local rgb = ns.HexToColor(hex)
+        row.responseBg:SetColorTexture(rgb[1], rgb[2], rgb[3], RESPONSE_ALPHA)
+        row.resp:SetText("|cff" .. hex .. data.response.label .. "|r")
+    elseif data.hasAddon then
+        row.resp:SetText(Theme.Hex(Theme.dim) .. "Waiting|r")
+    else
+        row.resp:SetText(Theme.Hex(Theme.dim) .. "No addon|r")
+    end
+end
+
+local function addGear(row)
+    row.gear = {}
+    for g = 1, 2 do
+        local btn = CreateFrame("Button", nil, row)
+        btn:SetSize(GEAR_SIZE, CAND_ROW_H)
+        btn:SetPoint("LEFT", row.resp, "RIGHT", 6 + (g - 1) * GEAR_SPACING, 0)
+        btn.tile = W.IconTile(btn, GEAR_SIZE)
+        btn.tile:SetPoint("TOP", 0, -1)
+        btn.level = W.Text(btn, GEAR_LEVEL_SIZE, Theme.text, "CENTER")
+        btn.level:SetPoint("TOP", btn.tile, "BOTTOM", 0, 0)
+        btn:SetScript("OnEnter", function(self)
+            if self.link then
+                showLinkTooltip(self, self.link, "Equipped")
+            end
+        end)
+        btn:SetScript("OnLeave", function()
+            if GameTooltip then GameTooltip:Hide() end
+        end)
+        btn:Hide()
+        row.gear[g] = btn
+    end
+end
+
+local function refreshGear(btn, link, level)
+    btn.link = link
+    if not link then
+        btn:Hide()
+        return
+    end
+    local lookup = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+    local quality
+    if lookup then
+        local _, _, rarity = lookup(link)
+        quality = rarity
+    end
+    btn.tile:SetQuality(quality)
+    btn.tile.icon:SetTexture(W.ItemTexture(ns.ItemIDFromLink(link)))
+    btn.level:SetText(level and level > 0 and tostring(level) or "")
+    btn:Show()
+end
+
+local function refreshAwardAlpha(btn)
+    if btn.disabled then return end
+    btn:SetAlpha(btn.hover and 1 or AWARD_IDLE_ALPHA)
+end
+
+local function addRowHighlights(row)
+    row.voteStrip = row:CreateTexture(nil, "ARTWORK")
+    row.voteStrip:SetSize(VOTE_STRIP_WIDTH, VOTE_HEIGHT)
+    row.voteStrip:SetPoint("LEFT")
+    local wash = row:CreateTexture(nil, "BACKGROUND", nil, 1)
+    row.hoverWash = wash
+    wash:SetAllPoints()
+    wash:SetColorTexture(unpack(Theme.hoverWash))
+    wash:Hide()
+    local function enter() wash:Show() end
+    local function leave() wash:Hide() end
+    -- Child controls take mouse focus from the row.
+    for _, target in ipairs({ row, row.gear[1], row.gear[2], row.noteBtn, row.voteBtn, row.awardBtn }) do
+        target:HookScript("OnEnter", enter)
+        target:HookScript("OnLeave", leave)
+    end
+    row:HookScript("OnHide", leave)
+end
+
 local function createCandRow(parent, idx)
     local row = CreateFrame("Frame", nil, parent)
     row:SetHeight(CAND_ROW_H)
@@ -101,28 +225,13 @@ local function createCandRow(parent, idx)
     row.name:SetPoint("LEFT", 6, 0)
     row.name:SetWidth(152)
 
-    row.resp = W.Text(row, 11, Theme.muted)
+    row.resp = W.Text(row, 11, Theme.muted, "CENTER")
     row.resp:SetPoint("LEFT", row.name, "RIGHT", 6, 0)
-    row.resp:SetWidth(82)
+    row.resp:SetSize(82, VOTE_HEIGHT)
+    row.responseBg = row:CreateTexture(nil, "BORDER")
+    row.responseBg:SetAllPoints(row.resp)
 
-    row.gear = {}
-    for g = 1, 2 do
-        local btn = CreateFrame("Button", nil, row)
-        btn:SetSize(20, 20)
-        btn:SetPoint("LEFT", row.resp, "RIGHT", 6 + (g - 1) * 24, 0)
-        btn.tile = W.IconTile(btn, 20)
-        btn.tile:SetAllPoints()
-        btn:SetScript("OnEnter", function(self)
-            if self.link then
-                showLinkTooltip(self, self.link, "Equipped")
-            end
-        end)
-        btn:SetScript("OnLeave", function()
-            if GameTooltip then GameTooltip:Hide() end
-        end)
-        btn:Hide()
-        row.gear[g] = btn
-    end
+    addGear(row)
 
     row.note = W.Text(row, 11, Theme.muted)
     row.note:SetPoint("LEFT", row.resp, "RIGHT", 58, 0)
@@ -137,13 +246,14 @@ local function createCandRow(parent, idx)
         end
     end)
 
-    row.voteBtn = W.Button(row, "0", 62, 20, function()
+    row.voteBtn = W.Button(row, "0", 66, VOTE_HEIGHT, function()
         local s = ns.Session.active
         if s and row.candName then
             ns.MasterLoot.ToggleVote(s.selectedIdx, row.candName)
         end
     end)
     row.voteBtn:SetPoint("RIGHT", -76, 0)
+    addVoteSquares(row.voteBtn)
     W.Tooltip(row.voteBtn, function(tip)
         if not row.candData then return end
         if not row.candData.votesVisible then
@@ -169,6 +279,9 @@ local function createCandRow(parent, idx)
     end)
     row.awardBtn:SetPoint("RIGHT", -4, 0)
 
+    row.awardBtn:HookScript("OnEnter", refreshAwardAlpha)
+    row.awardBtn:HookScript("OnLeave", refreshAwardAlpha)
+    addRowHighlights(row)
     row:EnableMouse(true)
     row:SetScript("OnMouseUp", function(self, button)
         if button == "RightButton" and self.candData and openRowContextMenu then
@@ -524,6 +637,7 @@ local function buildWindow()
         end
     end)
 
+    win:HookScript("OnHide", ns.CouncilCelebration.Stop)
     local pos = ns.db and ns.db.settings and ns.db.settings.winPos
     if pos and pos.point then
         win:ClearAllPoints()
@@ -562,9 +676,10 @@ local function buildWindow()
     bar:SetHeight(ITEM_BAR_H)
 
     local iconBtn = CreateFrame("Button", nil, bar)
-    iconBtn:SetSize(26, 26)
+    itemHeader.bar = bar
+    iconBtn:SetSize(ITEM_ICON_SIZE, ITEM_ICON_SIZE)
     iconBtn:SetPoint("LEFT", 8, 0)
-    itemHeader.tile = W.IconTile(iconBtn, 26)
+    itemHeader.tile = W.IconTile(iconBtn, ITEM_ICON_SIZE)
     itemHeader.tile:SetAllPoints()
     iconBtn:SetScript("OnEnter", function(self)
         if itemHeader.item then
@@ -575,12 +690,15 @@ local function buildWindow()
         if GameTooltip then GameTooltip:Hide() end
     end)
 
-    itemHeader.name = W.Text(bar, 12, Theme.text)
+    itemHeader.name = W.Text(bar, 14, Theme.text)
     itemHeader.name:SetPoint("TOPLEFT", iconBtn, "TOPRIGHT", 8, -1)
-    itemHeader.name:SetWidth(290)
+    itemHeader.name:SetWidth(HEADER_TEXT_WIDTH)
 
     itemHeader.meta = W.Text(bar, 10, Theme.muted)
     itemHeader.meta:SetPoint("BOTTOMLEFT", iconBtn, "BOTTOMRIGHT", 8, 1)
+
+    itemHeader.progress = W.Text(bar, 10, Theme.muted, "RIGHT")
+    itemHeader.progress:SetPoint("BOTTOMRIGHT", bar, "BOTTOMLEFT", PROGRESS_X, 4)
 
     itemHeader.endBtn = W.Button(bar, "End", 46, 24, function()
         ns.MasterLoot.EndSession()
@@ -647,16 +765,20 @@ local function buildWindow()
     cols:SetPoint("TOPLEFT", bar, "BOTTOMLEFT", 0, -COLUMN_GAP)
     cols:SetPoint("TOPRIGHT", bar, "BOTTOMRIGHT", 0, -COLUMN_GAP)
     cols:SetHeight(COLUMN_H)
+    local divider = W.Line(cols)
+    divider:SetPoint("BOTTOMLEFT")
+    divider:SetPoint("BOTTOMRIGHT")
     local function colLbl(text, x)
-        local l = W.Text(cols, 10, Theme.dim)
+        local l = W.Text(cols, 10, Theme.muted)
         l:SetPoint("LEFT", x, 0)
         l:SetText(text)
+        return l
     end
     colLbl("PLAYER", 6)
-    colLbl("RESPONSE", 164)
+    colLbl("RESPONSE", 177)
     colLbl("GEAR", 252)
     colLbl("NOTE", 304)
-    colLbl("VOTES", 456)
+    itemHeader.votes = colLbl("VOTES", 456)
 
     -- Candidate list
     local list = CreateFrame("Frame", nil, activeBody)
@@ -759,6 +881,70 @@ local function refreshSideTabs()
     end
 end
 
+local function refreshCandidate(row, data, isCouncil, isML, awarded)
+    row.candName = data.name
+    row.candData = data
+    row:SetAlpha((data.group == 3) and 0.55 or 1)
+    local rollTag = ""
+    if data.roll then
+        local rHex = data.isRollWinner and Theme.Hex(Theme.accent) or Theme.Hex(Theme.muted)
+        rollTag = " " .. rHex .. "[" .. data.roll .. "]|r"
+    end
+    row.name:SetText(Theme.ClassHex(data.class) .. data.name .. "|r" .. rollTag)
+
+    refreshResponse(row, data)
+
+    local response = data.response or {}
+    refreshGear(row.gear[1], response.gear1, response.gear1Ilvl)
+    refreshGear(row.gear[2], response.gear2, response.gear2Ilvl)
+    row.voteStrip:SetColorTexture(unpack(Theme.accent))
+    row.voteStrip:SetShown(data.votedByMe)
+
+    row.fullNote = response.note or ""
+    row.note:SetText(row.fullNote)
+
+    refreshVoteButton(row.voteBtn, data)
+    row.voteBtn:SetDisabled(not isCouncil or awarded)
+
+    row.awardBtn:SetShown(isML or data.isWinner)
+    if data.isWinner then
+        row.awardBtn:SetLabel("Winner")
+        row.awardBtn:SetTint(Theme.good)
+        row.awardBtn:SetDisabled(true)
+        row.awardBtn:SetAlpha(1)
+    else
+        row.awardBtn:SetLabel("Award")
+        row.awardBtn:SetTint(nil)
+        row.awardBtn:SetDisabled(awarded)
+        refreshAwardAlpha(row.awardBtn)
+    end
+    row:Show()
+end
+
+local function refreshProgress(rows, item)
+    local show = not item.awardedTo and not item.spin and #rows > 0
+    itemHeader.progress:SetShown(show)
+    itemHeader.meta:SetWidth(show and META_WIDTH or HEADER_TEXT_WIDTH)
+    if not show then return end
+    local answered = 0
+    for _, row in ipairs(rows) do
+        if row.response then answered = answered + 1 end
+    end
+    itemHeader.progress:SetText(Theme.Hex(Theme.accent) .. answered .. "/" .. #rows .. "|r responded")
+end
+
+local function trackAward(item)
+    -- Only celebrate the transition on the visible tab, never a revisit.
+    if itemHeader.item ~= item then
+        ns.CouncilCelebration.Stop()
+    elseif item.awardedTo and not itemHeader.winner and win:IsShown()
+        and item.awardReason ~= "Bank" and item.awardReason ~= "Disenchant" then
+        ns.CouncilCelebration.Play(itemHeader.bar, item.awardedTo)
+    end
+    itemHeader.item = item
+    itemHeader.winner = item.awardedTo
+end
+
 function CouncilWindow.Refresh()
     if not win then
         return
@@ -779,6 +965,8 @@ function CouncilWindow.Refresh()
 
     local s = ns.Session.active
     if not s or #s.items == 0 then
+        ns.CouncilCelebration.Stop()
+        itemHeader.item = nil
         emptyState:Show()
         activeBody:Hide()
         emptyState.testBtn:SetShown(dbg == true)
@@ -791,7 +979,7 @@ function CouncilWindow.Refresh()
         s.selectedIdx = 1
     end
     local cur = s.items[s.selectedIdx]
-    itemHeader.item = cur
+    trackAward(cur)
     itemHeader.tile.icon:SetTexture(W.ItemTexture(cur.itemID, cur.texture))
     itemHeader.tile:SetQuality(cur.quality)
     itemHeader.name:SetText(Theme.QualityHex(cur.quality) .. (cur.name or "Item") .. "|r")
@@ -817,6 +1005,15 @@ function CouncilWindow.Refresh()
     itemHeader.endBtn:SetShown(isML)
 
     local rows = ns.Session.BuildCandidateRows(s.selectedIdx, ns.Sync.SelfName())
+    refreshProgress(rows, cur)
+    -- Guild rank eligibility is local, so we only know how many votes were cast.
+    local heading = "VOTES"
+    if ns.Session.CanSeeVotes(s.selectedIdx, ns.Sync.SelfName()) then
+        local total = 0
+        for _ in pairs(cur.votes) do total = total + 1 end
+        heading = heading .. "  " .. Theme.Hex(Theme.accent) .. total .. "|r"
+    end
+    itemHeader.votes:SetText(heading)
     local maxOff = math.max(0, #rows - MAX_CAND_ROWS)
     if candOffset > maxOff then
         candOffset = maxOff
@@ -827,60 +1024,7 @@ function CouncilWindow.Refresh()
         local data = rows[candOffset + i]
         local row = candRows[i]
         if data then
-            row.candName = data.name
-            row.candData = data
-            row:SetAlpha((data.group == 3) and 0.55 or 1)
-            local rollTag = ""
-            if data.roll then
-                local rHex = data.isRollWinner and Theme.Hex(Theme.accent) or Theme.Hex(Theme.muted)
-                rollTag = " " .. rHex .. "[" .. data.roll .. "]|r"
-            end
-            row.name:SetText(Theme.ClassHex(data.class) .. data.name .. "|r" .. rollTag)
-
-            if data.response then
-                row.resp:SetText("|cff" .. ns.ColorToHex(data.response.color) .. data.response.label .. "|r")
-            elseif data.hasAddon then
-                row.resp:SetText(Theme.Hex(Theme.dim) .. "Waiting|r")
-            else
-                row.resp:SetText(Theme.Hex(Theme.dim) .. "No addon|r")
-            end
-
-            local gears = { data.response and data.response.gear1, data.response and data.response.gear2 }
-            for g = 1, 2 do
-                local btn = row.gear[g]
-                local gLink = gears[g]
-                if gLink then
-                    btn.link = gLink
-                    btn.tile.icon:SetTexture(W.ItemTexture(ns.ItemIDFromLink(gLink)))
-                    btn:Show()
-                else
-                    btn.link = nil
-                    btn:Hide()
-                end
-            end
-
-            row.fullNote = data.response and data.response.note or ""
-            row.note:SetText(row.fullNote)
-
-            if data.votesVisible then
-                row.voteBtn:SetLabel(data.votedByMe and ("* " .. data.votes) or tostring(data.votes))
-            else
-                row.voteBtn:SetLabel(data.votedByMe and "* ?" or "?")
-            end
-            row.voteBtn:SetSelected(data.votedByMe)
-            row.voteBtn:SetDisabled(not isCouncil or cur.awardedTo ~= nil)
-
-            row.awardBtn:SetShown(isML or data.isWinner)
-            if data.isWinner then
-                row.awardBtn:SetLabel("Winner")
-                row.awardBtn:SetTint(Theme.good)
-                row.awardBtn:SetDisabled(true)
-            else
-                row.awardBtn:SetLabel("Award")
-                row.awardBtn:SetTint(nil)
-                row.awardBtn:SetDisabled(cur.awardedTo ~= nil)
-            end
-            row:Show()
+            refreshCandidate(row, data, isCouncil, isML, cur.awardedTo ~= nil)
         else
             row.candName = nil
             row.candData = nil
