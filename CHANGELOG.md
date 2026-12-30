@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.11 - 2026-12-30
+- Dancouncil windows and controls now follow DaylightUI’s font and colors. EllesmereUI and the standalone theme remain available.
+- Hidden settings fields no longer grab keyboard focus as you enter the world.
+
 ## 1.0.10 - 2026-12-17
 - Open `/dc settings` and enable **Casino Royale Gnome Mode** under **Options** for dancing Winter Veil helpers, falling snow and red and green stage lights.
 - Gnome Mode is off by default and saved just for you. Switch it on or off mid-spin without interrupting the draw or changing what other players see.

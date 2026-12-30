@@ -872,6 +872,8 @@ end
 
 local function buildPanel()
     panel = CreateFrame("Frame")
+    -- Blizzard takes ownership only after all the login controls are built.
+    panel:Hide()
     panel.name = ns.TITLE
 
     local logo = panel:CreateTexture(nil, "ARTWORK")

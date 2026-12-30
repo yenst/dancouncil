@@ -1,6 +1,8 @@
 # Dancouncil
 
-Minimal guild Loot Council addon for **World of Warcraft: Forever** (`Interface: 16001`), built with the flat dark EllesmereUI-adaptive style of `Marketplace` & `BestedXP` and Marketplace's `GUILD` gossip sync protocol.
+Minimal guild Loot Council addon for **World of Warcraft: Forever** (`Interface: 16001`), using Marketplace's `GUILD` gossip sync protocol.
+
+Dancouncil follows DaylightUI’s font, colors and window skins when enabled. It also supports EllesmereUI and has a standalone dark theme. If both UI addons are active, DaylightUI takes precedence.
 
 ## What It Does
 

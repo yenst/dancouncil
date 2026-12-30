@@ -8,7 +8,7 @@
 ## X-Website: https://github.com/yenst/dancouncil
 ## IconTexture: Interface\AddOns\Dancouncil\Media\icon
 ## SavedVariables: DancouncilDB
-## OptionalDeps: EllesmereUI, EllesmereUIBlizzardSkin, LibDataBroker-1.1, LibDBIcon-1.0
+## OptionalDeps: DaylightUI, DaylightUI_Skins, EllesmereUI, EllesmereUIBlizzardSkin, LibDataBroker-1.1, LibDBIcon-1.0
 
 embeds.xml
 

@@ -22,6 +22,7 @@ manual-changelog:
   markup-type: markdown
 
 optional-dependencies:
+  - daylightui
   - ellesmereui
 
 enable-nolib-creation: no

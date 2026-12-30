@@ -1,9 +1,7 @@
 local _, ns = ...
 
--- Flat UI primitives matching Marketplace & BestedXP: crisp 1-physical-pixel
--- 4-strip borders, dark neutral surfaces, EllesmereUI crisp icons, and full
--- delegation to EllesmereUI's Skinning API (S.Shell, S.Panel, S.Button,
--- S.Dropdown, S.EditBox, S.Checkbox, S.CloseButton) when loaded.
+-- Shared controls for the bundled flat look and optional DaylightUI or
+-- EllesmereUI skins. Preserve icons and selection marks across repaints.
 local Theme = ns.Theme
 local W = {}
 ns.W = W
@@ -137,11 +135,11 @@ local function setBorderColor(target, r, g, b, a)
         r, g, b, a = r[1], r[2], r[3], r[4]
     end
     a = a or 1
-    if target.border and target.border.SetColor then
+    if type(target.border) == "table" and target.border.SetColor then
         target.border:SetColor(r, g, b, a)
         return
     end
-    local eui = _G.EllesmereUI
+    local eui = not Theme.daylight and _G.EllesmereUI
     local pp = eui and (eui.PanelPP or eui.PP)
     if pp and pp.SetBorderColor then
         pp.SetBorderColor(target, r, g, b, a)
@@ -150,8 +148,8 @@ end
 
 local function applyTextFont(fs, size, explicitFlags)
     local flags = (explicitFlags ~= nil) and explicitFlags or (Theme.fontFlags or "")
-    local useShadow = (flags == "" and Theme.fontShadow ~= false)
-    local eui = _G.EllesmereUI
+    local useShadow = (flags == "" or Theme.daylight ~= nil) and Theme.fontShadow ~= false
+    local eui = not Theme.daylight and _G.EllesmereUI
     if eui and type(eui.PrimeFontShadow) == "function" then
         pcall(eui.PrimeFontShadow, fs, useShadow)
     end
@@ -297,12 +295,12 @@ function W.IconTile(parent, size)
     return tile
 end
 
--- Buttons, dropdowns & icon tabs (EUI-skinned when available) ---------------
+-- Buttons, dropdowns & icon tabs --------------------------------------------
 
 local function paintButton(btn)
     local tint = (type(btn.tint) == "table") and btn.tint or nil
     local S = Theme.skin
-    if S and btn._euiSkinned then
+    if S and btn._skinned then
         local c = tint or Theme.accent
         if btn.selected then
             btn.text:SetTextColor(c[1], c[2], c[3], 1)
@@ -361,7 +359,7 @@ function W.Button(parent, label, width, height, onClick)
     local S = Theme.skin
     if S and S.Button then
         S.Button(btn)
-        btn._euiSkinned = true
+        btn._skinned = true
         local overlay = raiseAbove(btn, 3)
         btn.selBar = overlay:CreateTexture(nil, "OVERLAY")
         btn.selBar:SetPoint("BOTTOMLEFT", 4, 1)
@@ -420,8 +418,15 @@ function W.DropdownButton(parent, label, width, onClick)
     btn.disabled = false
     btn:SetSize(width, 24)
 
+    btn.text = W.Text(btn, 11, Theme.text, "LEFT")
+    btn.text:SetPoint("LEFT", 10, 0)
+    btn.text:SetPoint("RIGHT", -22, 0)
+    btn.text:SetText(label or "")
+
     local S = Theme.skin
     if S and S.Dropdown then
+        -- Daylight detects label-less controls as centered, icon-only arrows.
+        if Theme.daylight then btn.Text = btn.text end
         S.Dropdown(btn)
     else
         btn.bg = makeSolid(btn, "BACKGROUND", Theme.bgRaised)
@@ -434,11 +439,6 @@ function W.DropdownButton(parent, label, width, onClick)
         arrow:SetPoint("RIGHT", -7, 0)
         btn.arrow = arrow
     end
-
-    btn.text = W.Text(btn, 11, Theme.text, "LEFT")
-    btn.text:SetPoint("LEFT", 10, 0)
-    btn.text:SetPoint("RIGHT", -22, 0)
-    btn.text:SetText(label or "")
 
     btn:SetScript("OnClick", function(self, ...)
         if not self.disabled and onClick then
@@ -475,7 +475,7 @@ function W.IconButton(parent, size, onClick, opts)
     local S = Theme.skin
     if S and S.Button then
         S.Button(btn, { "icon" })
-        btn._euiSkinned = true
+        btn._skinned = true
     else
         btn.bg = makeSolid(btn, "BACKGROUND", Theme.bgRaised)
         btn.border = W.Border(btn, Theme.borderControl, "BORDER")
@@ -512,7 +512,7 @@ function W.IconButton(parent, size, onClick, opts)
         selBar:SetShown(self.selected)
         selWash:SetColorTexture(Theme.accent[1], Theme.accent[2], Theme.accent[3], 0.12)
         selWash:SetShown(self.selected)
-        if not self._euiSkinned and self.border then
+        if not self._skinned and self.border then
             if self.selected then
                 self.border:SetColor(Theme.accent)
             elseif self.hover then
@@ -577,7 +577,7 @@ function W.GlyphButton(parent, iconPath, fallbackText, width, height, onClick, i
     local S = Theme.skin
     if S and S.Button then
         S.Button(btn)
-        btn._euiSkinned = true
+        btn._skinned = true
     else
         btn.bg = makeSolid(btn, "BACKGROUND", Theme.bgRaised)
         btn.border = W.Border(btn, Theme.borderControl, "BORDER")
@@ -594,7 +594,7 @@ function W.GlyphButton(parent, iconPath, fallbackText, width, height, onClick, i
 
     local function paint()
         tex:SetVertexColor(1, 1, 1, btn.hover and 1 or 0.72)
-        if not btn._euiSkinned and btn.bg and btn.border then
+        if not btn._skinned and btn.bg and btn.border then
             btn.bg:SetColorTexture(unpack(btn.hover and Theme.bgHover or Theme.bgRaised))
             btn.border:SetColor(unpack(btn.hover and Theme.muted or Theme.borderControl))
         end
@@ -709,17 +709,22 @@ end
 
 function W.InputBox(parent, width, height, placeholder, onChange, onEnter)
     local box = CreateFrame("EditBox", nil, parent)
+    -- Daylight caches the current font height, which starts at zero on bare
+    -- edit boxes. Keep login inputs unfocused even if a skin fails to load.
+    box:SetAutoFocus(false)
+    W.SetFont(box, 11)
     box:SetSize(width, height or 22)
+    -- Daylight measures the inset when it draws the focus border.
+    box:SetTextInsets(8, 6, 0, 0)
     local S = Theme.skin
     if S and S.EditBox then
         S.EditBox(box)
+        -- The kit now reapplies the scaled font on every Daylight style change.
+        if Theme.daylight then trackedFonts[box] = nil end
     else
         makeSolid(box, "BACKGROUND", Theme.input)
         box.border = W.Border(box, Theme.border, "BORDER")
     end
-    box:SetAutoFocus(false)
-    box:SetTextInsets(8, 6, 0, 0)
-    W.SetFont(box, 11)
     box:SetTextColor(unpack(Theme.text))
 
     local hint = W.Text(box, 11, Theme.dim)
@@ -743,14 +748,14 @@ function W.InputBox(parent, width, height, placeholder, onChange, onEnter)
             onEnter(self:GetText() or "")
         end
     end)
-    box:SetScript("OnEditFocusGained", function(self)
+    box:HookScript("OnEditFocusGained", function(self)
         if self._readOnly then
             self:ClearFocus()
             return
         end
         setBorderColor(self, Theme.accent)
     end)
-    box:SetScript("OnEditFocusLost", function(self)
+    box:HookScript("OnEditFocusLost", function(self)
         setBorderColor(self, Theme.border)
     end)
     -- Template-less EditBoxes have no DisabledFontObject, so SetEnabled(false)
